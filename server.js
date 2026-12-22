@@ -1,0 +1,628 @@
+require("dotenv").config();
+const express = require("express");
+const path = require("path");
+const { Pool } = require("pg");
+
+const app = express();
+const PORT = Number(process.env.PORT || 3000);
+const PUBLIC_DIR = path.join(__dirname, "public");
+
+const PI_API_KEY = (process.env.PI_API_KEY || process.env.PI_NETWORK_API_KEY || "").trim();
+const DEMO_MODE = String(process.env.DEMO_MODE || "true").toLowerCase() === "true";
+const TALKCHATT_URL = (process.env.TALKCHATT_URL || "https://talkchatt3334.pinet.com").replace(/\/+$/, "");
+
+function parseSet(envVal, lowercase = true) {
+  return new Set(
+    String(envVal || "")
+      .split(",")
+      .map((s) => {
+        const clean = s.trim().replace(/^@/, "");
+        return lowercase ? clean.toLowerCase() : clean;
+      })
+      .filter(Boolean)
+  );
+}
+
+const FOUNDER_USERNAMES = parseSet(process.env.FOUNDER_USERNAMES, true);
+const FOUNDER_UIDS = parseSet(process.env.FOUNDER_UIDS, false);
+const UNLIMITED_USERNAMES = parseSet(process.env.UNLIMITED_USERNAMES, true);
+
+const ALLOWED_AVATARS = new Set([
+  "av_initials", "av_pi", "av_rocket", "av_brain", "av_lightning", "av_shield",
+  "av_crown", "av_gem", "av_owl", "av_lion", "av_fox", "av_wolf",
+  "av_eagle", "av_dragon", "av_cat", "av_dog", "av_panda", "av_robot",
+  "av_alien", "av_globe", "av_compass", "av_chart", "av_book", "av_fire"
+]);
+const ALLOWED_BG = new Set(["bg_purple", "bg_blue", "bg_emerald", "bg_amber", "bg_rose", "bg_slate"]);
+const BLOCKED_DISPLAY_NAMES = ["founder", "admin", "official", "pi core", "talkexpress"];
+
+const connectionString =
+  process.env.TALKEXPRESS_DATABASE_URL ||
+  process.env.DATABASE_URL ||
+  process.env.DATABASE_URL_UNPOOLED ||
+  "";
+
+const pool = connectionString
+  ? new Pool({ connectionString, ssl: { rejectUnauthorized: false } })
+  : null;
+
+function isFounder(user) {
+  if (!user) return false;
+  const uid = String(user.uid || "").trim();
+  const uname = String(user.username || "").trim().replace(/^@/, "").toLowerCase();
+  return (uid && FOUNDER_UIDS.has(uid)) || (uname && FOUNDER_USERNAMES.has(uname));
+}
+
+function isUnlimitedUser(user) {
+  if (!user) return false;
+  const uname = String(user.username || "").trim().replace(/^@/, "").toLowerCase();
+  return Boolean(uname && UNLIMITED_USERNAMES.has(uname));
+}
+
+function hasUnlimitedAccess(user) {
+  return isFounder(user) || isUnlimitedUser(user);
+}
+
+function decorateUser(row) {
+  if (!row) return row;
+  const founder = isFounder(row);
+  const unlimited = isUnlimitedUser(row);
+  return {
+    ...row,
+    is_founder: founder,
+    is_unlimited: unlimited,
+    trust_score: founder ? 100 : row.trust_score
+  };
+}
+
+function sanitizeLink(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  if (/^(https:\/\/|pi:\/\/)/i.test(s)) return s.slice(0, 500);
+  return null;
+}
+
+function isValidPiWallet(addr) {
+  return /^G[A-Z2-7]{55}$/.test(String(addr || "").trim());
+}
+
+function getDailyPostLimit(user) {
+  if (hasUnlimitedAccess(user)) return 999999;
+  if (Number(user.trust_score) < 40) return 0;
+  const activePass = Number(user.plan_expires_at || 0) > Date.now();
+  if (!activePass && !DEMO_MODE) return 0;
+  if (user.plan_tier === "creator") return 25;
+  if (user.plan_tier === "standard") return 5;
+  return DEMO_MODE ? 5 : 0;
+}
+
+let dbReady = false;
+async function initDb() {
+  if (!pool || dbReady) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      uid TEXT PRIMARY KEY,
+      username TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL DEFAULT '',
+      country TEXT NOT NULL DEFAULT '',
+      avatar_id TEXT NOT NULL DEFAULT 'av_initials',
+      avatar_bg TEXT NOT NULL DEFAULT 'bg_purple',
+      bio TEXT NOT NULL DEFAULT '',
+      wallet_address TEXT,
+      wallet_updated_at BIGINT NOT NULL DEFAULT 0,
+      plan_tier TEXT NOT NULL DEFAULT 'free',
+      plan_expires_at BIGINT NOT NULL DEFAULT 0,
+      trust_score INT NOT NULL DEFAULT 50,
+      forecast_correct INT NOT NULL DEFAULT 0,
+      forecast_total INT NOT NULL DEFAULT 0,
+      is_founder BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at BIGINT NOT NULL
+    );
+
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS country TEXT NOT NULL DEFAULT '';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_id TEXT NOT NULL DEFAULT 'av_initials';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_bg TEXT NOT NULL DEFAULT 'bg_purple';
+
+    CREATE TABLE IF NOT EXISTS follows (
+      follower_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+      following_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+      created_at BIGINT NOT NULL,
+      PRIMARY KEY (follower_uid, following_uid),
+      CHECK (follower_uid <> following_uid)
+    );
+    CREATE INDEX IF NOT EXISTS idx_follows_following ON follows (following_uid);
+
+    CREATE TABLE IF NOT EXISTS posts (
+      id TEXT PRIMARY KEY,
+      author_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+      parent_id TEXT,
+      body TEXT NOT NULL,
+      link_url TEXT,
+      upvotes INT NOT NULL DEFAULT 0,
+      created_at BIGINT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_posts_created_at ON posts (created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_posts_parent_id ON posts (parent_id);
+
+    CREATE TABLE IF NOT EXISTS predictions (
+      id TEXT PRIMARY KEY,
+      author_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+      question TEXT NOT NULL,
+      options JSONB NOT NULL,
+      closes_at BIGINT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open',
+      winning_option INT,
+      resolution_note TEXT DEFAULT '',
+      source_url TEXT DEFAULT '',
+      created_at BIGINT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS prediction_votes (
+      prediction_id TEXT NOT NULL REFERENCES predictions(id) ON DELETE CASCADE,
+      uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+      option_index INT NOT NULL,
+      created_at BIGINT NOT NULL,
+      PRIMARY KEY (prediction_id, uid)
+    );
+
+    CREATE TABLE IF NOT EXISTS dms (
+      id TEXT PRIMARY KEY,
+      sender_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+      recipient_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'request',
+      created_at BIGINT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_dms_pair ON dms (recipient_uid, status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS trust_events (
+      id TEXT PRIMARY KEY,
+      uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+      delta INT NOT NULL,
+      reason TEXT NOT NULL,
+      created_at BIGINT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_blocks (
+      blocker_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+      blocked_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+      reason TEXT DEFAULT '',
+      created_at BIGINT NOT NULL,
+      PRIMARY KEY (blocker_uid, blocked_uid)
+    );
+
+    CREATE TABLE IF NOT EXISTS feedback (
+      id TEXT PRIMARY KEY,
+      uid TEXT,
+      message TEXT NOT NULL,
+      created_at BIGINT NOT NULL
+    );
+  `);
+  dbReady = true;
+}
+
+async function verifyPiToken(accessToken) {
+  if (DEMO_MODE && String(accessToken || "").startsWith("demo_")) {
+    const raw = String(accessToken).replace("demo_", "").trim() || "Pioneer";
+    return { uid: `demo_${raw.toLowerCase()}`, username: raw };
+  }
+  const resp = await fetch("https://api.minepi.com/v2/me", {
+    headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  if (!resp.ok) throw new Error("Invalid Pi access token");
+  return resp.json();
+}
+
+async function adjustTrust(uid, delta, reason) {
+  const userRes = await pool.query(`SELECT uid, username FROM users WHERE uid = $1`, [uid]);
+  if (userRes.rows.length && isFounder(userRes.rows[0])) return;
+  const id = `te_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  await pool.query(
+    `UPDATE users SET trust_score = GREATEST(0, LEAST(100, trust_score + $1)) WHERE uid = $2`,
+    [delta, uid]
+  );
+  await pool.query(
+    `INSERT INTO trust_events (id, uid, delta, reason, created_at) VALUES ($1, $2, $3, $4, $5)`,
+    [id, uid, delta, reason, Date.now()]
+  );
+}
+
+app.use(express.json({ limit: "256kb" }));
+app.use(express.static(PUBLIC_DIR));
+
+app.use(async (req, res, next) => {
+  if (req.path.startsWith("/api/")) {
+    try { await initDb(); } catch (err) { return res.status(500).json({ ok: false, error: err.message }); }
+  }
+  next();
+});
+
+app.get("/api/config", (req, res) => {
+  res.json({ ok: true, demoMode: DEMO_MODE, talkchattUrl: TALKCHATT_URL, hasPiApiKey: Boolean(PI_API_KEY) });
+});
+
+app.post("/api/auth/login", async (req, res) => {
+  try {
+    const me = await verifyPiToken(req.body?.accessToken);
+    const founder = isFounder(me);
+    const now = Date.now();
+    const result = await pool.query(
+      `INSERT INTO users (uid, username, is_founder, trust_score, created_at)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (uid) DO UPDATE
+         SET username = EXCLUDED.username,
+             is_founder = EXCLUDED.is_founder,
+             trust_score = CASE WHEN EXCLUDED.is_founder THEN 100 ELSE users.trust_score END
+       RETURNING *`,
+      [me.uid, me.username, founder, founder ? 100 : 50, now]
+    );
+    const counts = await pool.query(
+      `SELECT
+         (SELECT COUNT(*)::int FROM follows WHERE following_uid = $1) AS followers_count,
+         (SELECT COUNT(*)::int FROM follows WHERE follower_uid = $1) AS following_count`,
+      [me.uid]
+    );
+    return res.json({
+      ok: true,
+      user: { ...decorateUser(result.rows[0]), ...counts.rows[0] }
+    });
+  } catch (err) {
+    return res.status(401).json({ ok: false, error: err.message });
+  }
+});
+
+app.post("/api/demo/set-tier", async (req, res) => {
+  if (!DEMO_MODE) return res.status(403).json({ ok: false, error: "Disabled in production." });
+  const { uid, tier } = req.body || {};
+  if (!["free", "standard", "creator"].includes(tier)) {
+    return res.status(400).json({ ok: false, error: "Invalid tier" });
+  }
+  const expiresAt = tier === "free" ? 0 : Date.now() + 30 * 86400 * 1000;
+  const result = await pool.query(
+    `UPDATE users SET plan_tier = $1, plan_expires_at = $2 WHERE uid = $3 RETURNING *`,
+    [tier, expiresAt, uid]
+  );
+  if (!result.rows.length) return res.status(404).json({ ok: false, error: "User not found" });
+  return res.json({ ok: true, user: decorateUser(result.rows[0]) });
+});
+
+app.patch("/api/profile", async (req, res) => {
+  try {
+    const { uid, displayName, country, avatarId, avatarBg, bio, walletAddress } = req.body || {};
+    const existingRes = await pool.query(`SELECT * FROM users WHERE uid = $1`, [uid]);
+    if (!existingRes.rows.length) return res.status(404).json({ ok: false, error: "User not found" });
+    const existing = existingRes.rows[0];
+
+    const cleanDisplayName = String(displayName || "").trim().slice(0, 30);
+    if (!isFounder(existing) && BLOCKED_DISPLAY_NAMES.some((w) => cleanDisplayName.toLowerCase().includes(w))) {
+      return res.status(400).json({ ok: false, error: "Display name contains a reserved word." });
+    }
+
+    const cleanCountry = String(country || "").trim().slice(0, 60);
+    const cleanAvatar = ALLOWED_AVATARS.has(avatarId) ? avatarId : "av_initials";
+    const cleanBg = ALLOWED_BG.has(avatarBg) ? avatarBg : "bg_purple";
+    const cleanBio = String(bio || "").trim().slice(0, 200);
+    const cleanWallet = String(walletAddress || "").trim();
+
+    if (cleanWallet && !isValidPiWallet(cleanWallet)) {
+      return res.status(400).json({
+        ok: false,
+        error: "Invalid Pi public wallet address. Must start with G and be 56 characters."
+      });
+    }
+
+    const walletChanged = Boolean(cleanWallet && cleanWallet !== existing.wallet_address);
+    const result = await pool.query(
+      `UPDATE users
+       SET display_name = $1,
+           country = $2,
+           avatar_id = $3,
+           avatar_bg = $4,
+           bio = $5,
+           wallet_address = NULLIF($6, ''),
+           wallet_updated_at = CASE WHEN $7 THEN $8 ELSE wallet_updated_at END
+       WHERE uid = $9 RETURNING *`,
+      [cleanDisplayName, cleanCountry, cleanAvatar, cleanBg, cleanBio, cleanWallet, walletChanged, Date.now(), uid]
+    );
+    return res.json({ ok: true, user: decorateUser(result.rows[0]) });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post("/api/users/:targetUid/follow", async (req, res) => {
+  try {
+    const { followerUid } = req.body || {};
+    const { targetUid } = req.params;
+    if (!followerUid || followerUid === targetUid) {
+      return res.status(400).json({ ok: false, error: "Invalid follow request." });
+    }
+    const existing = await pool.query(
+      `SELECT 1 FROM follows WHERE follower_uid = $1 AND following_uid = $2`,
+      [followerUid, targetUid]
+    );
+    let following = false;
+    if (existing.rows.length) {
+      await pool.query(`DELETE FROM follows WHERE follower_uid = $1 AND following_uid = $2`, [followerUid, targetUid]);
+    } else {
+      await pool.query(
+        `INSERT INTO follows (follower_uid, following_uid, created_at) VALUES ($1, $2, $3)`,
+        [followerUid, targetUid, Date.now()]
+      );
+      following = true;
+    }
+    const cnt = await pool.query(`SELECT COUNT(*)::int AS cnt FROM follows WHERE following_uid = $1`, [targetUid]);
+    return res.json({ ok: true, following, followersCount: cnt.rows[0].cnt });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.get("/api/posts", async (req, res) => {
+  const feed = String(req.query.feed || "all");
+  const uid = String(req.query.uid || "");
+  const params = [];
+  let where = "";
+  if (feed === "following" && uid) {
+    params.push(uid);
+    where = `WHERE p.author_uid IN (SELECT following_uid FROM follows WHERE follower_uid = $1)`;
+  }
+  const result = await pool.query(
+    `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
+            u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at
+     FROM posts p
+     JOIN users u ON u.uid = p.author_uid
+     ${where}
+     ORDER BY p.created_at DESC
+     LIMIT 100`,
+    params
+  );
+  const posts = result.rows.map((r) => ({
+    ...r,
+    is_founder: isFounder(r),
+    is_unlimited: isUnlimitedUser(r),
+    trust_score: isFounder(r) ? 100 : r.trust_score
+  }));
+  res.json({ ok: true, posts });
+});
+
+app.post("/api/posts", async (req, res) => {
+  try {
+    const { uid, body, linkUrl, parentId } = req.body || {};
+    const cleanBody = String(body || "").trim().slice(0, 500);
+    if (!cleanBody) return res.status(400).json({ ok: false, error: "Post cannot be empty." });
+
+    const userRes = await pool.query(`SELECT * FROM users WHERE uid = $1`, [uid]);
+    if (!userRes.rows.length) return res.status(404).json({ ok: false, error: "User not found." });
+    const user = decorateUser(userRes.rows[0]);
+
+    const limit = getDailyPostLimit(user);
+    if (limit === 0) {
+      return res.status(403).json({ ok: false, error: "Active pass and Trust Score >= 40 required to post." });
+    }
+
+    if (!hasUnlimitedAccess(user)) {
+      const since = Date.now() - 86400 * 1000;
+      const countRes = await pool.query(
+        `SELECT COUNT(*)::int AS cnt FROM posts WHERE author_uid = $1 AND created_at >= $2`,
+        [uid, since]
+      );
+      if (countRes.rows[0].cnt >= limit) {
+        return res.status(429).json({ ok: false, error: `Daily post limit (${limit}) reached.` });
+      }
+    }
+
+    const id = `post_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const safeLink = sanitizeLink(linkUrl);
+    await pool.query(
+      `INSERT INTO posts (id, author_uid, parent_id, body, link_url, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [id, uid, parentId || null, cleanBody, safeLink, Date.now()]
+    );
+    return res.json({ ok: true, id });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.get("/api/predictions", async (req, res) => {
+  const preds = await pool.query(
+    `SELECT pr.*, u.username, u.trust_score, u.is_founder
+     FROM predictions pr
+     JOIN users u ON u.uid = pr.author_uid
+     ORDER BY pr.created_at DESC
+     LIMIT 50`
+  );
+  const votes = await pool.query(
+    `SELECT prediction_id, option_index, COUNT(*)::int AS cnt
+     FROM prediction_votes
+     GROUP BY prediction_id, option_index`
+  );
+  res.json({ ok: true, predictions: preds.rows, votes: votes.rows });
+});
+
+app.post("/api/predictions", async (req, res) => {
+  try {
+    const { uid, question, options, hoursOpen } = req.body || {};
+    const cleanQ = String(question || "").trim().slice(0, 280);
+    const cleanOpts = (Array.isArray(options) ? options : [])
+      .map((o) => String(o || "").trim().slice(0, 80))
+      .filter(Boolean)
+      .slice(0, 4);
+
+    if (!cleanQ || cleanOpts.length < 2) {
+      return res.status(400).json({ ok: false, error: "Provide a question and at least 2 options." });
+    }
+
+    const id = `pred_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const closesAt = Date.now() + Math.max(1, Math.min(720, Number(hoursOpen || 24))) * 3600 * 1000;
+    await pool.query(
+      `INSERT INTO predictions (id, author_uid, question, options, closes_at, created_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6)`,
+      [id, uid, cleanQ, JSON.stringify(cleanOpts), closesAt, Date.now()]
+    );
+    return res.json({ ok: true, id });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post("/api/predictions/:id/vote", async (req, res) => {
+  try {
+    const { uid, optionIndex } = req.body || {};
+    const idx = Number(optionIndex);
+    const predRes = await pool.query(`SELECT * FROM predictions WHERE id = $1`, [req.params.id]);
+    if (!predRes.rows.length) return res.status(404).json({ ok: false, error: "Prediction not found" });
+    const pred = predRes.rows[0];
+    const opts = Array.isArray(pred.options) ? pred.options : [];
+    if (!Number.isInteger(idx) || idx < 0 || idx >= opts.length) {
+      return res.status(400).json({ ok: false, error: "Invalid option index." });
+    }
+    if (pred.status !== "open" || Date.now() > Number(pred.closes_at)) {
+      return res.status(400).json({ ok: false, error: "Voting is closed for this prediction." });
+    }
+
+    await pool.query(
+      `INSERT INTO prediction_votes (prediction_id, uid, option_index, created_at)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (prediction_id, uid) DO NOTHING`,
+      [req.params.id, uid, idx, Date.now()]
+    );
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.get("/api/dms/:uid", async (req, res) => {
+  const result = await pool.query(
+    `SELECT d.*, s.username AS sender_username, r.username AS recipient_username
+     FROM dms d
+     JOIN users s ON s.uid = d.sender_uid
+     JOIN users r ON r.uid = d.recipient_uid
+     WHERE d.sender_uid = $1 OR d.recipient_uid = $1
+     ORDER BY d.created_at DESC
+     LIMIT 100`,
+    [req.params.uid]
+  );
+  res.json({ ok: true, dms: result.rows });
+});
+
+app.post("/api/dms", async (req, res) => {
+  try {
+    const { senderUid, recipientUsername, body } = req.body || {};
+    const cleanBody = String(body || "").trim().slice(0, 500);
+    if (!cleanBody) return res.status(400).json({ ok: false, error: "Message cannot be empty." });
+
+    const senderRes = await pool.query(`SELECT * FROM users WHERE uid = $1`, [senderUid]);
+    if (!senderRes.rows.length) return res.status(404).json({ ok: false, error: "Sender not found." });
+    const sender = decorateUser(senderRes.rows[0]);
+
+    const targetRes = await pool.query(
+      `SELECT uid FROM users WHERE LOWER(username) = LOWER($1)`,
+      [String(recipientUsername || "").replace(/^@/, "").trim()]
+    );
+    if (!targetRes.rows.length) {
+      return res.status(404).json({ ok: false, error: "User not found. You can also try messaging them on Talkchatt." });
+    }
+    const recipientUid = targetRes.rows[0].uid;
+    if (recipientUid === senderUid) return res.status(400).json({ ok: false, error: "Cannot DM yourself." });
+
+    const accepted = await pool.query(
+      `SELECT 1 FROM dms
+       WHERE ((sender_uid = $1 AND recipient_uid = $2) OR (sender_uid = $2 AND recipient_uid = $1))
+         AND status = 'accepted' LIMIT 1`,
+      [senderUid, recipientUid]
+    );
+    const status = accepted.rows.length || hasUnlimitedAccess(sender) ? "accepted" : "request";
+
+    if (status === "request") {
+      const pending = await pool.query(
+        `SELECT 1 FROM dms WHERE sender_uid = $1 AND recipient_uid = $2 AND status = 'request' LIMIT 1`,
+        [senderUid, recipientUid]
+      );
+      if (pending.rows.length) {
+        return res.status(429).json({
+          ok: false,
+          error: "Request already sent. Wait for them to accept, or continue longer chat on Talkchatt."
+        });
+      }
+    }
+
+    const id = `dm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    await pool.query(
+      `INSERT INTO dms (id, sender_uid, recipient_uid, body, status, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [id, senderUid, recipientUid, cleanBody, status, Date.now()]
+    );
+    return res.json({ ok: true, id, status });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post("/api/dms/:id/accept", async (req, res) => {
+  const { uid } = req.body || {};
+  const result = await pool.query(
+    `UPDATE dms SET status = 'accepted' WHERE id = $1 AND ($2 = '' OR recipient_uid = $2) RETURNING id`,
+    [req.params.id, String(uid || "")]
+  );
+  if (!result.rows.length) return res.status(404).json({ ok: false, error: "DM request not found." });
+  res.json({ ok: true });
+});
+
+app.post("/api/users/:targetUid/block", async (req, res) => {
+  try {
+    const { blockerUid, reason } = req.body || {};
+    const { targetUid } = req.params;
+    await pool.query(
+      `INSERT INTO user_blocks (blocker_uid, blocked_uid, reason, created_at)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (blocker_uid, blocked_uid) DO NOTHING`,
+      [blockerUid, targetUid, String(reason || "").slice(0, 200), Date.now()]
+    );
+    const cntRes = await pool.query(
+      `SELECT COUNT(*)::int AS cnt FROM user_blocks WHERE blocked_uid = $1`,
+      [targetUid]
+    );
+    if (cntRes.rows[0].cnt >= 3) {
+      await adjustTrust(targetUid, -3, "Blocked by multiple unique users");
+    }
+    res.json({ ok: true, totalBlocks: cntRes.rows[0].cnt });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post("/api/feedback", async (req, res) => {
+  const { uid, message } = req.body || {};
+  const clean = String(message || "").trim().slice(0, 500);
+  if (!clean) return res.status(400).json({ ok: false, error: "Empty feedback" });
+  const id = `fb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  await pool.query(
+    `INSERT INTO feedback (id, uid, message, created_at) VALUES ($1, $2, $3, $4)`,
+    [id, uid || null, clean, Date.now()]
+  );
+  res.json({ ok: true });
+});
+
+app.post("/api/admin/reset-demo", async (req, res) => {
+  if (!DEMO_MODE) return res.status(403).json({ ok: false, error: "Disabled in production." });
+  const { uid } = req.body || {};
+  const userRes = await pool.query(`SELECT uid, username FROM users WHERE uid = $1`, [String(uid || "")]);
+  const caller = userRes.rows[0] || { uid: String(uid || ""), username: "" };
+  if (!isFounder(caller)) {
+    return res.status(403).json({ ok: false, error: "Founder only." });
+  }
+  await pool.query(`TRUNCATE TABLE follows, dms, prediction_votes, predictions, posts, trust_events, user_blocks, users CASCADE`);
+  res.json({ ok: true, message: "Demo tables wiped. Feedback preserved." });
+});
+
+if (require.main === module) {
+  initDb()
+    .then(() => app.listen(PORT, () => console.log(`Talkexpress running on http://localhost:${PORT}`)))
+    .catch((err) => { console.error(err); process.exit(1); });
+}
+
+module.exports = app;

@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Talkexpress — Text-First Pi Social</title>
+  <script src="https://sdk.minepi.com/pi-sdk.js"></script>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --card: #181b24;
+      --border: #2a2f3d;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #a855f7;
+      --accent-soft: rgba(168, 85, 247, 0.16);
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding-bottom: 80px;
+    }
+    .demo-banner {
+      background: #422006;
+      color: #fde68a;
+      font-size: 12px;
+      text-align: center;
+      padding: 6px 12px;
+      border-bottom: 1px solid #854d0e;
+      display: none;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(15, 17, 23, 0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand { font-weight: 800; font-size: 18px; letter-spacing: -0.02em; }
+    .brand span { color: var(--accent); }
+    .container { max-width: 680px; margin: 0 auto; padding: 14px 12px; }
+    .status { font-size: 12px; color: var(--muted); min-height: 18px; margin-bottom: 10px; }
+    .tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 14px; }
+    .tab-btn {
+      background: var(--card); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 6px; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .tab-btn.active { background: var(--accent-soft); color: #fff; border-color: var(--accent); }
+    .pill-row { display: flex; gap: 6px; margin-bottom: 12px; }
+    .pill {
+      background: var(--card); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 999px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .pill.active { background: var(--accent-soft); color: #fff; border-color: var(--accent); }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 14px; margin-bottom: 12px;
+    }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .user-head { display: flex; align-items: center; gap: 10px; }
+    .avatar-circle {
+      width: 38px; height: 38px; border-radius: 999px;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 18px; font-weight: 700; color: #fff; flex-shrink: 0;
+      border: 1px solid rgba(255,255,255,0.14);
+    }
+    .avatar-circle.lg { width: 52px; height: 52px; font-size: 24px; }
+    .bg_purple { background: #7e22ce; }
+    .bg_blue { background: #1d4ed8; }
+    .bg_emerald { background: #047857; }
+    .bg_amber { background: #b45309; }
+    .bg_rose { background: #be123c; }
+    .bg_slate { background: #334155; }
+    .avatar-grid {
+      display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin: 8px 0 12px;
+    }
+    .av-choice {
+      background: #0f1117; border: 1px solid var(--border); border-radius: 10px;
+      padding: 8px 4px; font-size: 18px; cursor: pointer; text-align: center; color: #fff;
+    }
+    .av-choice.selected { border-color: var(--accent); background: var(--accent-soft); }
+    .color-row { display: flex; gap: 8px; margin: 6px 0 12px; flex-wrap: wrap; }
+    .color-dot {
+      width: 28px; height: 28px; border-radius: 999px; cursor: pointer;
+      border: 2px solid transparent;
+    }
+    .color-dot.selected { border-color: #fff; transform: scale(1.08); }
+    .badge {
+      display: inline-flex; align-items: center; gap: 4px; font-size: 11px;
+      padding: 2px 8px; border-radius: 999px; background: #232735;
+      color: var(--text); border: 1px solid var(--border); cursor: default;
+    }
+    .badge.trust-high { border-color: var(--ok); color: #86efac; }
+    .badge.trust-mid { border-color: var(--warn); color: #fde68a; }
+    .badge.trust-low { border-color: var(--danger); color: #fca5a5; }
+    .badge.founder { border-color: var(--accent); color: #e9d5ff; background: rgba(168,85,247,0.18); }
+    .badge.vip { border-color: #38bdf8; color: #bae6fd; }
+    .badge.expert { border-color: #f59e0b; color: #fde68a; }
+    .badge.creator { border-color: #ec4899; color: #fbcfe8; }
+    .badge.helper { border-color: #14b8a6; color: #99f6e4; }
+    .badge.early { border-color: #a3e635; color: #d9f99d; }
+    input, textarea, select {
+      width: 100%; background: #0f1117; color: var(--text); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 12px; font-size: 14px; margin-top: 6px; margin-bottom: 10px;
+    }
+    textarea { min-height: 82px; resize: vertical; }
+    button.btn {
+      background: var(--accent); color: #fff; border: none; border-radius: 10px;
+      padding: 9px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    button.btn-secondary, a.btn-secondary {
+      background: #232735; color: var(--text); border: 1px solid var(--border);
+      border-radius: 10px; padding: 7px 11px; font-size: 12px; font-weight: 600;
+      cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;
+    }
+    button.btn-secondary.following { border-color: var(--ok); color: #86efac; }
+    button.btn-danger {
+      background: transparent; color: #fca5a5; border: 1px solid #7f1d1d;
+      border-radius: 10px; padding: 6px 10px; font-size: 12px; cursor: pointer;
+    }
+    .link-chip {
+      display: inline-block; margin-top: 8px; padding: 5px 10px; border-radius: 8px;
+      background: #1e2230; border: 1px solid #353b4f; color: #c084fc;
+      font-size: 12px; text-decoration: none; word-break: break-all;
+    }
+    .meta { font-size: 12px; color: var(--muted); }
+    .post-body { margin: 8px 0; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+    .opt-btn {
+      width: 100%; text-align: left; background: #0f1117; color: var(--text);
+      border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px;
+      margin-top: 6px; cursor: pointer; display: flex; justify-content: space-between; font-size: 13px;
+    }
+    .warn-box {
+      font-size: 12px; background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a;
+      padding: 8px 10px; border-radius: 10px; margin-bottom: 10px;
+    }
+    .wallet-box { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #d8b4fe; }
+    .stats-row { display: flex; gap: 14px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+    .stats-row strong { color: var(--text); }
+  </style>
+</head>
+<body>
+  <div id="demo-banner" class="demo-banner">
+    Beta / Demo Mode — Test algorithms freely. All demo data resets before public launch.
+  </div>
+
+  <header>
+    <div class="brand">Talk<span>express</span></div>
+    <div class="row">
+      <a class="btn-secondary" href="https://talkchatt3334.pinet.com" target="_blank" rel="noopener noreferrer">Talkchatt ↗</a>
+      <button id="auth-btn" class="btn" onclick="signIn()">Sign In</button>
+    </div>
+  </header>
+
+  <div class="container">
+    <div id="status" class="status">Loading Talkexpress...</div>
+
+    <!-- Demo quick login -->
+    <div id="demo-login-card" class="card" style="display:none;">
+      <div class="meta">Testing outside Pi Browser? Sign in with a demo username:</div>
+      <div class="row" style="margin-top:6px;">
+        <input id="demo-username" type="text" placeholder="e.g. DemoPioneer" style="flex:1; margin:0;" />
+        <button class="btn" onclick="demoSignIn()">Enter Demo</button>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchTab('feed', this)">Feed</button>
+      <button class="tab-btn" onclick="switchTab('predictions', this)">Predictions</button>
+      <button class="tab-btn" onclick="switchTab('dms', this)">DMs</button>
+      <button class="tab-btn" onclick="switchTab('profile', this)">Profile</button>
+    </div>
+
+    <!-- FEED TAB -->
+    <section id="tab-feed" class="panel active">
+      <div class="card">
+        <div class="meta">New text note (no images/videos — links open inside Pi Browser)</div>
+        <textarea id="post-body" maxlength="500" placeholder="Share an update, idea, or question..."></textarea>
+        <input id="post-link" type="url" placeholder="Optional link (https://... or pi://...)" />
+        <div class="row">
+          <span class="meta">Max 500 chars</span>
+          <button class="btn" onclick="createPost()">Post Note</button>
+        </div>
+      </div>
+
+      <div class="pill-row">
+        <button class="pill active" id="feed-pill-all" onclick="setFeedMode('all')">All</button>
+        <button class="pill" id="feed-pill-following" onclick="setFeedMode('following')">Following</button>
+      </div>
+      <div id="feed-list"></div>
+    </section>
+
+    <!-- PREDICTIONS TAB -->
+    <section id="tab-predictions" class="panel">
+      <div class="card">
+        <div class="meta">Create a text-only prediction (locked once voted)</div>
+        <input id="pred-question" type="text" maxlength="280" placeholder="Question (e.g. Will Pi hit X milestone this month?)" />
+        <input id="pred-options" type="text" placeholder="Options separated by comma (e.g. Yes, No)" />
+        <input id="pred-hours" type="number" min="1" max="720" value="24" placeholder="Hours open (1-720)" />
+        <button class="btn" onclick="createPrediction()">Publish Prediction</button>
+      </div>
+      <div id="predictions-list"></div>
+    </section>
+
+    <!-- DMS TAB -->
+    <section id="tab-dms" class="panel">
+      <div class="card">
+        <div class="row">
+          <span class="meta">Send DM (1-message Request Gate for strangers)</span>
+          <a class="btn-secondary" href="https://talkchatt3334.pinet.com" target="_blank" rel="noopener noreferrer">Long chat on Talkchatt ↗</a>
+        </div>
+        <input id="dm-to" type="text" placeholder="Recipient @username" />
+        <textarea id="dm-body" maxlength="500" placeholder="Write a short message..."></textarea>
+        <button class="btn" onclick="sendDm()">Send Message</button>
+      </div>
+      <div id="dms-list"></div>
+    </section>
+
+    <!-- PROFILE TAB -->
+    <section id="tab-profile" class="panel">
+      <div class="card" id="profile-summary">
+        <div class="meta">Sign in to view your badges, Trust Score, followers, and donation wallet.</div>
+      </div>
+
+      <div class="card" id="profile-edit" style="display:none;">
+        <label class="meta">Display Name (real @username stays visible beside it)</label>
+        <input id="prof-display-name" type="text" maxlength="30" placeholder="e.g. Alex Builder" />
+
+        <label class="meta">Country</label>
+        <select id="prof-country"></select>
+
+        <label class="meta">Choose Avatar (zero storage)</label>
+        <div id="avatar-grid" class="avatar-grid"></div>
+
+        <label class="meta">Avatar Background Color</label>
+        <div id="color-row" class="color-row"></div>
+
+        <label class="meta">Bio</label>
+        <input id="prof-bio" type="text" maxlength="200" placeholder="Short bio (max 200 chars)" />
+
+        <div class="warn-box">
+          <strong>Zero-custody donation wallet:</strong> Only paste your <strong>public Pi receiving address</strong> (starts with <code>G</code>, 56 chars). Never enter your 24-word passphrase.
+        </div>
+        <label class="meta">Public Pi Donation Wallet (G...)</label>
+        <input id="prof-wallet" type="text" placeholder="GABC..." />
+
+        <button class="btn" onclick="saveProfile()">Save Profile</button>
+      </div>
+
+      <div class="card" id="demo-tier-card" style="display:none;">
+        <div class="meta" style="margin-bottom:8px;">Demo Tier Switcher (test posting quotas without spending Pi)</div>
+        <div class="row">
+          <button class="btn-secondary" onclick="setDemoTier('free')">Free</button>
+          <button class="btn-secondary" onclick="setDemoTier('standard')">Standard (5/day)</button>
+          <button class="btn-secondary" onclick="setDemoTier('creator')">Creator (25/day)</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="meta">Report a bug or share feedback (kept when demo resets)</div>
+        <textarea id="fb-message" maxlength="500" placeholder="What should we improve before launch?"></textarea>
+        <button class="btn-secondary" onclick="sendFeedback()">Send Feedback</button>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const TALKCHATT_URL = "https://talkchatt3334.pinet.com";
+    let appConfig = { demoMode: true, talkchattUrl: TALKCHATT_URL };
+    let currentUser = null;
+    let feedMode = "all";
+    let selectedAvatar = "av_initials";
+    let selectedBg = "bg_purple";
+    let followedUids = new Set();
+
+    const AVATARS = [
+      { id: "av_initials", icon: "AB" }, { id: "av_pi", icon: "π" },
+      { id: "av_rocket", icon: "🚀" }, { id: "av_brain", icon: "🧠" },
+      { id: "av_lightning", icon: "⚡" }, { id: "av_shield", icon: "🛡️" },
+      { id: "av_crown", icon: "👑" }, { id: "av_gem", icon: "💎" },
+      { id: "av_owl", icon: "🦉" }, { id: "av_lion", icon: "🦁" },
+      { id: "av_fox", icon: "🦊" }, { id: "av_wolf", icon: "🐺" },
+      { id: "av_eagle", icon: "🦅" }, { id: "av_dragon", icon: "🐉" },
+      { id: "av_cat", icon: "🐱" }, { id: "av_dog", icon: "🐶" },
+      { id: "av_panda", icon: "🐼" }, { id: "av_robot", icon: "🤖" },
+      { id: "av_alien", icon: "👽" }, { id: "av_globe", icon: "🌍" },
+      { id: "av_compass", icon: "🧭" }, { id: "av_chart", icon: "📈" },
+      { id: "av_book", icon: "📚" }, { id: "av_fire", icon: "🔥" }
+    ];
+
+    const AVATAR_COLORS = [
+      { id: "bg_purple", hex: "#7e22ce" },
+      { id: "bg_blue", hex: "#1d4ed8" },
+      { id: "bg_emerald", hex: "#047857" },
+      { id: "bg_amber", hex: "#b45309" },
+      { id: "bg_rose", hex: "#be123c" },
+      { id: "bg_slate", hex: "#334155" }
+    ];
+
+    const COUNTRIES = [
+      "", "India", "United States", "United Kingdom", "Canada", "Australia",
+      "Philippines", "Nigeria", "South Korea", "Vietnam", "Indonesia",
+      "Germany", "France", "Spain", "Italy", "Brazil", "Mexico",
+      "Japan", "China", "Singapore", "Malaysia", "UAE", "Saudi Arabia",
+      "Pakistan", "Bangladesh", "Nepal", "Sri Lanka", "South Africa",
+      "Kenya", "Ghana", "Egypt", "Turkey", "Russia", "Ukraine",
+      "Poland", "Netherlands", "Sweden", "Argentina", "Colombia", "Other"
+    ];
+
+    const BADGE_INFO = {
+      founder:   { label: "Founder",   cls: "founder", tip: "Founder of Talkexpress" },
+      unlimited: { label: "Unlimited", cls: "vip",     tip: "Unlimited posting & DM access" },
+      expert:    { label: "Expert",    cls: "expert",  tip: "10+ resolved predictions with 70%+ accuracy" },
+      creator:   { label: "Creator",   cls: "creator", tip: "Active Creator Pass or 25+ quality posts" },
+      trusted:   { label: "Trusted",   cls: "trust-high", tip: "Trust Score 85+" },
+      helper:    { label: "Helper",    cls: "helper",  tip: "Accepted feedback or helpful community replies" },
+      early:     { label: "Early Pioneer", cls: "early", tip: "Joined during Talkexpress Beta" },
+      community: { label: "Community", cls: "",        tip: "Verified Talkexpress member" }
+    };
+
+    function setStatus(msg) { document.getElementById("status").textContent = msg || ""; }
+
+    function escapeHtml(str) {
+      return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function shortWallet(addr) {
+      if (!addr || addr.length < 12) return addr || "";
+      return addr.slice(0, 6) + "..." + addr.slice(-4);
+    }
+
+    function trustClass(score) {
+      const n = Number(score ?? 50);
+      if (n >= 80) return "trust-high";
+      if (n < 40) return "trust-low";
+      return "trust-mid";
+    }
+
+    function isRecentlyUpdated(ts) {
+      return Number(ts || 0) > 0 && Date.now() - Number(ts) < 48 * 3600 * 1000;
+    }
+
+    function renderAvatarHtml(user, extraCls = "") {
+      const avId = user.avatar_id || "av_initials";
+      const bg = user.avatar_bg || "bg_purple";
+      const found = AVATARS.find((a) => a.id === avId);
+      const initials = String(user.username || "P").replace(/^@/, "").slice(0, 2).toUpperCase();
+      const icon = (!found || avId === "av_initials") ? initials : found.icon;
+      return `<div class="avatar-circle ${escapeHtml(bg)} ${extraCls}">${escapeHtml(icon)}</div>`;
+    }
+
+    function getUserBadges(user) {
+      const list = [];
+      if (user.is_founder) list.push("founder");
+      if (user.is_unlimited && !user.is_founder) list.push("unlimited");
+      if (Array.isArray(user.badges)) {
+        for (const b of user.badges) if (BADGE_INFO[b] && !list.includes(b)) list.push(b);
+      }
+      if (Number(user.trust_score) >= 85 && !list.includes("trusted")) list.push("trusted");
+      if (user.plan_tier === "creator" && !list.includes("creator")) list.push("creator");
+      if (!list.includes("community")) list.push("community");
+      return list;
+    }
+
+    function renderBadgeChip(key) {
+      const b = BADGE_INFO[key] || BADGE_INFO.community;
+      return `<span class="badge ${b.cls}" title="${escapeHtml(b.tip)}" onclick="setStatus('${escapeHtml(b.label + ": " + b.tip)}')">${escapeHtml(b.label)}</span>`;
+    }
+
+    function talkchattProfileLink(username) {
+      const base = appConfig.talkchattUrl || TALKCHATT_URL;
+      return `${base}?to=${encodeURIComponent(String(username || "").replace(/^@/, ""))}`;
+    }
+
+    async function copyWallet(addr) {
+      try {
+        await navigator.clipboard.writeText(addr);
+        setStatus("Copied Pi wallet address. Donate directly from your Pi Wallet.");
+      } catch {
+        setStatus("Wallet: " + addr);
+      }
+    }
+
+    function buildProfileSelectors() {
+      const countrySel = document.getElementById("prof-country");
+      countrySel.innerHTML = COUNTRIES.map((c) =>
+        `<option value="${escapeHtml(c)}">${c ? escapeHtml(c) : "Select country (optional)"}</option>`
+      ).join("");
+
+      const grid = document.getElementById("avatar-grid");
+      grid.innerHTML = AVATARS.map((a) =>
+        `<button type="button" class="av-choice ${selectedAvatar === a.id ? "selected" : ""}" onclick="pickAvatar('${a.id}')">${escapeHtml(a.icon)}</button>`
+      ).join("");
+
+      const cRow = document.getElementById("color-row");
+      cRow.innerHTML = AVATAR_COLORS.map((c) =>
+        `<div class="color-dot ${selectedBg === c.id ? "selected" : ""}" style="background:${c.hex}" onclick="pickColor('${c.id}')"></div>`
+      ).join("");
+    }
+
+    function pickAvatar(id) { selectedAvatar = id; buildProfileSelectors(); }
+    function pickColor(id) { selectedBg = id; buildProfileSelectors(); }
+
+    function switchTab(name, btn) {
+      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+      document.getElementById("tab-" + name).classList.add("active");
+      if (name === "feed") loadPosts();
+      if (name === "predictions") loadPredictions();
+      if (name === "dms") loadDms();
+      if (name === "profile") renderProfile();
+    }
+
+    function setFeedMode(mode) {
+      feedMode = mode;
+      document.getElementById("feed-pill-all").classList.toggle("active", mode === "all");
+      document.getElementById("feed-pill-following").classList.toggle("active", mode === "following");
+      loadPosts();
+    }
+
+    async function initApp() {
+      buildProfileSelectors();
+      try {
+        if (window.Pi) window.Pi.init({ version: "2.0", sandbox: false });
+        const resp = await fetch("/api/config");
+        const data = await resp.json().catch(() => ({}));
+        if (data.ok) appConfig = { ...appConfig, ...data };
+      } catch {}
+
+      if (appConfig.demoMode) {
+        document.getElementById("demo-banner").style.display = "block";
+        document.getElementById("demo-tier-card").style.display = "block";
+        if (!/PiBrowser/i.test(navigator.userAgent || "")) {
+          document.getElementById("demo-login-card").style.display = "block";
+        }
+      }
+
+      const cached = localStorage.getItem("talkexpress_user");
+      if (cached) {
+        try { currentUser = JSON.parse(cached); updateAuthUI(); } catch {}
+      }
+
+      await Promise.all([loadPosts(), loadPredictions()]);
+      setStatus(currentUser ? `Signed in as @${currentUser.username}` : "Browsing as guest. Sign in to post, vote, or DM.");
+    }
+
+    function updateAuthUI() {
+      const btn = document.getElementById("auth-btn");
+      if (currentUser) {
+        btn.textContent = currentUser.display_name || ("@" + currentUser.username);
+        document.getElementById("profile-edit").style.display = "block";
+        document.getElementById("demo-login-card").style.display = "none";
+      } else {
+        btn.textContent = "Sign In";
+        document.getElementById("profile-edit").style.display = "none";
+      }
+      renderProfile();
+    }
+
+    async function loginWithToken(accessToken) {
+      const resp = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accessToken })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) throw new Error(data.error || "Login failed");
+      currentUser = data.user;
+      localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
+      updateAuthUI();
+      setStatus(`Signed in as @${currentUser.username}`);
+      loadDms();
+    }
+
+    async function signIn() {
+      try {
+        if (!window.Pi) {
+          if (appConfig.demoMode) {
+            document.getElementById("demo-login-card").style.display = "block";
+            setStatus("Enter a demo username below to test outside Pi Browser.");
+            return;
+          }
+          window.location.href = "https://minepi.com/pi-browser/";
+          return;
+        }
+        setStatus("Authenticating with Pi Network...");
+        const auth = await window.Pi.authenticate(["username", "payments"], () => {});
+        await loginWithToken(auth.accessToken);
+      } catch (err) {
+        setStatus(err?.message || "Sign-in cancelled.");
+      }
+    }
+
+    async function demoSignIn() {
+      const name = document.getElementById("demo-username").value.trim() || "DemoPioneer";
+      try { await loginWithToken("demo_" + name); } catch (err) { setStatus(err?.message || "Demo login failed"); }
+    }
+
+    async function loadPosts() {
+      const list = document.getElementById("feed-list");
+      try {
+        const qs = feedMode === "following" && currentUser
+          ? `?feed=following&uid=${encodeURIComponent(currentUser.uid)}`
+          : "";
+        const resp = await fetch("/api/posts" + qs);
+        const data = await resp.json();
+        const posts = data.posts || [];
+        if (!posts.length) {
+          list.innerHTML = `<div class="card meta">${feedMode === "following" ? "Follow people to see their posts here." : "No posts yet. Be the first to post!"}</div>`;
+          return;
+        }
+        list.innerHTML = posts.map((p) => {
+          const primaryBadge = getUserBadges(p)[0];
+          const displayName = p.display_name || ("@" + p.username);
+          const countryHtml = p.country ? `<span class="badge">${escapeHtml(p.country)}</span>` : "";
+          const walletHtml = p.wallet_address
+            ? `<button class="btn-secondary" onclick="copyWallet('${escapeHtml(p.wallet_address)}')">
+                 Donate ${escapeHtml(shortWallet(p.wallet_address))}${isRecentlyUpdated(p.wallet_updated_at) ? " (New)" : ""}
+               </button>` : "";
+          const linkHtml = p.link_url
+            ? `<a class="link-chip" href="${escapeHtml(p.link_url)}" target="_blank" rel="noopener noreferrer">↗ ${escapeHtml(p.link_url)}</a>` : "";
+          const isMe = currentUser && currentUser.uid === p.author_uid;
+          const isFol = followedUids.has(p.author_uid);
+          const followBtn = currentUser && !isMe
+            ? `<button class="btn-secondary ${isFol ? "following" : ""}" onclick="toggleFollow('${escapeHtml(p.author_uid)}')">${isFol ? "Following" : "Follow"}</button>` : "";
+          const blockBtn = currentUser && !isMe
+            ? `<button class="btn-danger" onclick="blockUser('${escapeHtml(p.author_uid)}', '${escapeHtml(p.username)}')">Block</button>` : "";
+
+          return `
+            <div class="card">
+              <div class="row">
+                <div class="user-head">
+                  ${renderAvatarHtml(p)}
+                  <div>
+                    <div>
+                      <strong>${escapeHtml(displayName)}</strong>
+                      <span class="meta">@${escapeHtml(p.username)}</span>
+                    </div>
+                    <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:3px;">
+                      ${renderBadgeChip(primaryBadge)}
+                      <span class="badge ${trustClass(p.trust_score)}">Trust ${Number(p.trust_score ?? 50)}</span>
+                      ${countryHtml}
+                    </div>
+                  </div>
+                </div>
+                <span class="meta">${new Date(Number(p.created_at)).toLocaleString()}</span>
+              </div>
+              <div class="post-body">${escapeHtml(p.body)}</div>
+              ${linkHtml}
+              <div class="actions">
+                ${followBtn}
+                <button class="btn-secondary" onclick="openDmWith('${escapeHtml(p.username)}')">DM</button>
+                <a class="btn-secondary" href="${talkchattProfileLink(p.username)}" target="_blank" rel="noopener noreferrer">Talkchatt ↗</a>
+                ${walletHtml}
+                ${blockBtn}
+              </div>
+            </div>
+          `;
+        }).join("");
+      } catch {
+        list.innerHTML = `<div class="card meta">Failed to load feed.</div>`;
+      }
+    }
+
+    async function toggleFollow(targetUid) {
+      if (!currentUser) return setStatus("Sign in to follow users.");
+      try {
+        const resp = await fetch(`/api/users/${encodeURIComponent(targetUid)}/follow`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ followerUid: currentUser.uid })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) return setStatus(data.error || "Follow failed.");
+        if (data.following) followedUids.add(targetUid);
+        else followedUids.delete(targetUid);
+        loadPosts();
+      } catch {
+        setStatus("Follow endpoint not added in server.js yet.");
+      }
+    }
+
+    async function createPost() {
+      if (!currentUser) return setStatus("Please sign in first.");
+      const body = document.getElementById("post-body").value.trim();
+      const linkUrl = document.getElementById("post-link").value.trim();
+      if (!body) return setStatus("Post cannot be empty.");
+
+      const resp = await fetch("/api/posts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uid: currentUser.uid, body, linkUrl })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) return setStatus(data.error || "Could not post.");
+
+      document.getElementById("post-body").value = "";
+      document.getElementById("post-link").value = "";
+      setStatus("Post published.");
+      loadPosts();
+    }
+
+    async function loadPredictions() {
+      const list = document.getElementById("predictions-list");
+      try {
+        const resp = await fetch("/api/predictions");
+        const data = await resp.json();
+        const preds = data.predictions || [];
+        const voteRows = data.votes || [];
+        const counts = {};
+        for (const v of voteRows) {
+          counts[v.prediction_id] = counts[v.prediction_id] || {};
+          counts[v.prediction_id][v.option_index] = v.cnt;
+        }
+        if (!preds.length) {
+          list.innerHTML = `<div class="card meta">No predictions yet. Create one above!</div>`;
+          return;
+        }
+        list.innerHTML = preds.map((pr) => {
+          const opts = Array.isArray(pr.options) ? pr.options : [];
+          const pCounts = counts[pr.id] || {};
+          const closed = pr.status !== "open" || Date.now() > Number(pr.closes_at);
+          return `
+            <div class="card">
+              <div class="row">
+                <div><strong>@${escapeHtml(pr.username)}</strong> <span class="badge ${trustClass(pr.trust_score)}">Trust ${Number(pr.trust_score ?? 50)}</span></div>
+                <span class="badge">${closed ? "Closed" : "Open"}</span>
+              </div>
+              <div class="post-body"><strong>${escapeHtml(pr.question)}</strong></div>
+              ${opts.map((opt, idx) => `
+                <button class="opt-btn" ${closed ? "disabled" : ""} onclick="votePrediction('${escapeHtml(pr.id)}', ${idx})">
+                  <span>${escapeHtml(opt)}</span>
+                  <span class="meta">${Number(pCounts[idx] || 0)} votes</span>
+                </button>
+              `).join("")}
+              <div class="meta" style="margin-top:8px;">Closes: ${new Date(Number(pr.closes_at)).toLocaleString()}</div>
+            </div>
+          `;
+        }).join("");
+      } catch {
+        list.innerHTML = `<div class="card meta">Failed to load predictions.</div>`;
+      }
+    }
+
+    async function createPrediction() {
+      if (!currentUser) return setStatus("Please sign in first.");
+      const question = document.getElementById("pred-question").value.trim();
+      const options = document.getElementById("pred-options").value.split(",").map((s) => s.trim()).filter(Boolean);
+      const hoursOpen = Number(document.getElementById("pred-hours").value || 24);
+      const resp = await fetch("/api/predictions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uid: currentUser.uid, question, options, hoursOpen })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) return setStatus(data.error || "Could not create prediction.");
+      document.getElementById("pred-question").value = "";
+      document.getElementById("pred-options").value = "";
+      setStatus("Prediction published.");
+      loadPredictions();
+    }
+
+    async function votePrediction(predId, optionIndex) {
+      if (!currentUser) return setStatus("Sign in to vote.");
+      const resp = await fetch(`/api/predictions/${encodeURIComponent(predId)}/vote`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uid: currentUser.uid, optionIndex })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) return setStatus(data.error || "Vote failed.");
+      setStatus("Vote recorded.");
+      loadPredictions();
+    }
+
+    function openDmWith(username) {
+      document.getElementById("dm-to").value = username;
+      switchTab("dms", document.querySelectorAll(".tab-btn")[2]);
+    }
+
+    async function loadDms() {
+      const list = document.getElementById("dms-list");
+      if (!currentUser) {
+        list.innerHTML = `<div class="card meta">Sign in to view your DMs and requests.</div>`;
+        return;
+      }
+      try {
+        const resp = await fetch(`/api/dms/${encodeURIComponent(currentUser.uid)}`);
+        const data = await resp.json();
+        const dms = data.dms || [];
+        if (!dms.length) {
+          list.innerHTML = `<div class="card meta">No direct messages yet.</div>`;
+          return;
+        }
+        list.innerHTML = dms.map((m) => {
+          const incoming = m.recipient_uid === currentUser.uid;
+          const peer = incoming ? m.sender_username : m.recipient_username;
+          const acceptBtn = incoming && m.status === "request"
+            ? `<button class="btn" onclick="acceptDm('${escapeHtml(m.id)}')">Accept Request</button>` : "";
+          return `
+            <div class="card">
+              <div class="row">
+                <div><strong>${incoming ? "From" : "To"} @${escapeHtml(peer)}</strong> <span class="badge">${escapeHtml(m.status)}</span></div>
+                <a class="btn-secondary" href="${talkchattProfileLink(peer)}" target="_blank" rel="noopener noreferrer">Talkchatt ↗</a>
+              </div>
+              <div class="post-body">${escapeHtml(m.body)}</div>
+              <div class="actions">
+                ${acceptBtn}
+                <button class="btn-secondary" onclick="openDmWith('${escapeHtml(peer)}')">Reply</button>
+              </div>
+            </div>
+          `;
+        }).join("");
+      } catch {
+        list.innerHTML = `<div class="card meta">Failed to load DMs.</div>`;
+      }
+    }
+
+    async function sendDm() {
+      if (!currentUser) return setStatus("Please sign in first.");
+      const recipientUsername = document.getElementById("dm-to").value.trim();
+      const body = document.getElementById("dm-body").value.trim();
+      const resp = await fetch("/api/dms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ senderUid: currentUser.uid, recipientUsername, body })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) return setStatus(data.error || "Could not send message.");
+      document.getElementById("dm-body").value = "";
+      setStatus(data.status === "request" ? "Message request sent." : "Message sent.");
+      loadDms();
+    }
+
+    async function acceptDm(id) {
+      await fetch(`/api/dms/${encodeURIComponent(id)}/accept`, { method: "POST" });
+      setStatus("DM request accepted.");
+      loadDms();
+    }
+
+    async function blockUser(targetUid, username) {
+      if (!currentUser) return;
+      const resp = await fetch(`/api/users/${encodeURIComponent(targetUid)}/block`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ blockerUid: currentUser.uid, reason: "Blocked from feed" })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (data.ok) setStatus(`Blocked @${username}.`);
+    }
+
+    function renderProfile() {
+      const box = document.getElementById("profile-summary");
+      if (!currentUser) {
+        box.innerHTML = `<div class="meta">Sign in to view your badges, Trust Score, followers, and donation wallet.</div>`;
+        return;
+      }
+      const badges = getUserBadges(currentUser).map(renderBadgeChip).join(" ");
+      box.innerHTML = `
+        <div class="row">
+          <div class="user-head">
+            ${renderAvatarHtml(currentUser, "lg")}
+            <div>
+              <strong>${escapeHtml(currentUser.display_name || currentUser.username)}</strong>
+              <div class="meta">@${escapeHtml(currentUser.username)}${currentUser.country ? " • " + escapeHtml(currentUser.country) : ""}</div>
+            </div>
+          </div>
+          <span class="badge ${trustClass(currentUser.trust_score)}">Trust ${Number(currentUser.trust_score ?? 50)} / 100</span>
+        </div>
+        <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:10px;">${badges}</div>
+        <div class="stats-row">
+          <span><strong>${Number(currentUser.followers_count || 0)}</strong> Followers</span>
+          <span><strong>${Number(currentUser.following_count || 0)}</strong> Following</span>
+          <span>Tier: <strong>${escapeHtml(currentUser.plan_tier || "free")}</strong></span>
+        </div>
+        <div class="post-body">${escapeHtml(currentUser.bio || "No bio yet.")}</div>
+        ${currentUser.wallet_address ? `<div class="wallet-box">Donation Wallet: ${escapeHtml(currentUser.wallet_address)}</div>` : ""}
+      `;
+
+      selectedAvatar = currentUser.avatar_id || "av_initials";
+      selectedBg = currentUser.avatar_bg || "bg_purple";
+      document.getElementById("prof-display-name").value = currentUser.display_name || "";
+      document.getElementById("prof-country").value = currentUser.country || "";
+      document.getElementById("prof-bio").value = currentUser.bio || "";
+      document.getElementById("prof-wallet").value = currentUser.wallet_address || "";
+      buildProfileSelectors();
+    }
+
+    async function saveProfile() {
+      if (!currentUser) return;
+      const displayName = document.getElementById("prof-display-name").value.trim();
+      const country = document.getElementById("prof-country").value;
+      const bio = document.getElementById("prof-bio").value.trim();
+      const walletAddress = document.getElementById("prof-wallet").value.trim();
+
+      const resp = await fetch("/api/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          uid: currentUser.uid,
+          displayName,
+          country,
+          avatarId: selectedAvatar,
+          avatarBg: selectedBg,
+          bio,
+          walletAddress
+        })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) return setStatus(data.error || "Could not update profile.");
+      currentUser = data.user;
+      localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
+      updateAuthUI();
+      setStatus("Profile saved.");
+    }
+
+    async function setDemoTier(tier) {
+      if (!currentUser) return setStatus("Sign in first.");
+      const resp = await fetch("/api/demo/set-tier", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uid: currentUser.uid, tier })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) return setStatus(data.error || "Failed to switch tier.");
+      currentUser = data.user;
+      localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
+      renderProfile();
+      setStatus(`Demo tier set to ${tier}.`);
+    }
+
+    async function sendFeedback() {
+      const message = document.getElementById("fb-message").value.trim();
+      if (!message) return setStatus("Enter feedback first.");
+      const resp = await fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uid: currentUser?.uid || null, message })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (data.ok) {
+        document.getElementById("fb-message").value = "";
+        setStatus("Feedback saved — thank you!");
+      }
+    }
+
+    initApp();
+  </script>
+</body>
+</html>
