@@ -18,6 +18,13 @@
       --warn: #f59e0b;
       --danger: #ef4444;
     }
+      .badge.wallet-pill {
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #86efac;
+  background: rgba(34, 197, 94, 0.12);
+  cursor: pointer;
+}
+
     * { box-sizing: border-box; }
     body {
       margin: 0;
@@ -462,21 +469,29 @@
       copyWallet(walletAddr);
     }
 
-    async function watchRewardedAd() {
-      if (window.Pi && window.Pi.Ads && typeof window.Pi.Ads.showAd === "function") {
-        try {
-          const res = await window.Pi.Ads.showAd("rewarded");
-          return res && res.result === "AD_REWARDED";
-        } catch {
-          return Boolean(appConfig.demoMode);
-        }
+   async function watchRewardedAd() {
+  if (window.Pi && window.Pi.Ads && typeof window.Pi.Ads.showAd === "function") {
+    try {
+      const res = await window.Pi.Ads.showAd("rewarded");
+      if (res === false) return false;
+      if (res && (res.result === "AD_REWARDED" || res.adWatched === true || res.rewarded === true)) {
+        return true;
       }
-      if (appConfig.demoMode) {
-        return confirm("Demo Mode: Simulate watching a short rewarded ad to save profile updates?");
-      }
-      setStatus("Open inside Pi Browser to watch a rewarded ad and save profile updates.");
+      // If Pi Browser returns an object without an explicit cancel flag, allow in demo or treat as watched
+      return res?.result !== "AD_CLOSED" && res?.cancelled !== true;
+    } catch (err) {
+      if (appConfig.demoMode) return true;
+      setStatus("Ad check failed: " + (err?.message || "try again"));
       return false;
     }
+  }
+  if (appConfig.demoMode) {
+    return confirm("Demo Mode: Simulate watching a short rewarded ad to save profile updates?");
+  }
+  setStatus("Open inside Pi Browser to watch a rewarded ad and save profile updates.");
+  return false;
+}
+
 
     function buildProfileSelectors() {
       const countrySel = document.getElementById("prof-country");
@@ -933,45 +948,102 @@
     }
 
     function renderProfile() {
-      const box = document.getElementById("profile-summary");
-      if (!currentUser) {
-        box.innerHTML = `<div class="meta">Sign in to view your badges, Trust Score, followers, and donation wallet.</div>`;
-        return;
-      }
-      const badges = getUserBadges(currentUser).map(renderBadgeChip).join(" ");
-      const walletEsc = escapeHtml(currentUser.wallet_address || "");
-      box.innerHTML = `
-        <div class="row">
-          <div class="user-head">
-            ${renderAvatarHtml(currentUser, "lg")}
-            <button class="btn-dollar" title="Copy Pi donation wallet (or toggle wallet input in Edit mode)" onclick="onDollarClick('${walletEsc}', true)">$</button>
-            <div>
-              <strong>${escapeHtml(currentUser.display_name || currentUser.username)}${countryFlag(currentUser.country)}</strong>
-              <div class="meta">@${escapeHtml(currentUser.username)}</div>
-            </div>
-          </div>
-          <div class="row">
-            <span class="badge ${trustClass(currentUser.trust_score)}">Trust ${Number(currentUser.trust_score ?? 50)} / 100</span>
-            <button class="btn-secondary" onclick="toggleProfileEdit(document.getElementById('profile-edit').style.display === 'none')">Edit Profile</button>
-          </div>
-        </div>
-        <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:10px;">${badges}</div>
-        <div class="stats-row">
-          <span><strong>${Number(currentUser.followers_count || 0)}</strong> Followers</span>
-          <span><strong>${Number(currentUser.following_count || 0)}</strong> Following</span>
-          <span>Tier: <strong>${escapeHtml(currentUser.plan_tier || "free")}</strong></span>
-        </div>
-        <div class="post-body">${escapeHtml(currentUser.bio || "No bio yet.")}</div>
-        ${currentUser.wallet_address ? `<button class="btn-secondary" onclick="copyWallet('${walletEsc}')">Copy Wallet: ${escapeHtml(currentUser.wallet_address.slice(0, 6) + "..." + currentUser.wallet_address.slice(-4))}</button>` : `<div class="meta">No donation wallet set. Click Edit Profile or $ to add one.</div>`}
-      `;
+  const box = document.getElementById("profile-summary");
+  if (!currentUser) {
+    box.innerHTML = `<div class="meta">Sign in to view your badges, Trust Score, followers, and donation wallet.</div>`;
+    return;
+  }
+  const badges = getUserBadges(currentUser).map(renderBadgeChip).join(" ");
+  const walletAddr = currentUser.wallet_address || "";
+  const walletEsc = escapeHtml(walletAddr);
+  const walletShort = walletAddr
+    ? `${walletAddr.slice(0, 6)}...${walletAddr.slice(-4)}`
+    : "Add Wallet";
+  const walletCapsule = `<button type="button" class="badge wallet-pill" title="${walletAddr ? "Copy Pi donation wallet" : "Edit profile to add Pi donation wallet"}" onclick="${walletAddr ? `copyWallet('${walletEsc}')` : "toggleProfileEdit(true)"}">📋 ${escapeHtml(walletShort)}</button>`;
 
-      selectedAvatar = currentUser.avatar_id || "av_initials";
-      selectedBg = currentUser.avatar_bg || "bg_purple";
-      document.getElementById("prof-display-name").value = currentUser.display_name || "";
-      document.getElementById("prof-bio").value = currentUser.bio || "";
-      document.getElementById("prof-wallet").value = currentUser.wallet_address || "";
-      buildProfileSelectors();
+  box.innerHTML = `
+    <div class="row">
+      <div class="user-head">
+        ${renderAvatarHtml(currentUser, "lg")}
+        <div>
+          <strong>${escapeHtml(currentUser.display_name || currentUser.username)}${countryFlag(currentUser.country)}</strong>
+          <div class="meta">@${escapeHtml(currentUser.username)}</div>
+        </div>
+      </div>
+      <div class="row">
+        <span class="badge ${trustClass(currentUser.trust_score)}">Trust ${Number(currentUser.trust_score ?? 50)} / 100</span>
+        <button class="btn-secondary" onclick="toggleProfileEdit(document.getElementById('profile-edit').style.display === 'none')">Edit Profile</button>
+      </div>
+    </div>
+    <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:10px; align-items:center;">${badges} ${walletCapsule}</div>
+    <div class="stats-row">
+      <span><strong>${Number(currentUser.followers_count || 0)}</strong> Followers</span>
+      <span><strong>${Number(currentUser.following_count || 0)}</strong> Following</span>
+      <span>Tier: <strong>${escapeHtml(currentUser.plan_tier || "free")}</strong></span>
+    </div>
+    <div class="post-body">${escapeHtml(currentUser.bio || "No bio yet.")}</div>
+    <div id="profile-save-msg" class="meta"></div>
+  `;
+
+  selectedAvatar = currentUser.avatar_id || "av_initials";
+  selectedBg = currentUser.avatar_bg || "bg_purple";
+  document.getElementById("prof-display-name").value = currentUser.display_name || "";
+  document.getElementById("prof-bio").value = currentUser.bio || "";
+  document.getElementById("prof-wallet").value = currentUser.wallet_address || "";
+  buildProfileSelectors();
+}
+
+let savingProfile = false;
+async function saveProfile() {
+  if (!currentUser || savingProfile) return;
+  savingProfile = true;
+  try {
+    setStatus("Checking rewarded ad...");
+    const okAd = await watchRewardedAd();
+    if (!okAd) {
+      setStatus("Save cancelled — rewarded ad was not completed.");
+      return;
     }
+
+    const displayName = document.getElementById("prof-display-name").value.trim();
+    const country = document.getElementById("prof-country").value;
+    const bio = document.getElementById("prof-bio").value.trim();
+    const walletAddress = document.getElementById("prof-wallet").value.trim();
+
+    const resp = await fetch("/api/profile", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        uid: currentUser.uid,
+        displayName,
+        country,
+        avatarId: selectedAvatar,
+        avatarBg: selectedBg,
+        bio,
+        walletAddress
+      })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      const errMsg = data.error || `Save failed (HTTP ${resp.status})`;
+      setStatus(errMsg);
+      const msgEl = document.getElementById("profile-save-msg");
+      if (msgEl) msgEl.textContent = errMsg;
+      return;
+    }
+    currentUser = data.user;
+    localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
+    updateAuthUI();
+    toggleProfileEdit(false);
+    setStatus("Profile saved after rewarded ad.");
+    loadPosts();
+  } catch (err) {
+    setStatus("Network error while saving: " + (err?.message || "unknown"));
+  } finally {
+    savingProfile = false;
+  }
+}
+
 
     async function saveProfile() {
       if (!currentUser) return;
