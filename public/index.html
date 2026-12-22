@@ -18,13 +18,6 @@
       --warn: #f59e0b;
       --danger: #ef4444;
     }
-      .badge.wallet-pill {
-  border-color: rgba(34, 197, 94, 0.45);
-  color: #86efac;
-  background: rgba(34, 197, 94, 0.12);
-  cursor: pointer;
-}
-
     * { box-sizing: border-box; }
     body {
       margin: 0;
@@ -120,6 +113,22 @@
     .badge.creator { border-color: #ec4899; color: #fbcfe8; }
     .badge.helper { border-color: #14b8a6; color: #99f6e4; }
     .badge.early { border-color: #a3e635; color: #d9f99d; }
+    .badge.wallet-pill {
+      border-color: rgba(34, 197, 94, 0.45);
+      color: #86efac;
+      background: rgba(34, 197, 94, 0.12);
+      cursor: pointer;
+    }
+    .flag-svg {
+      width: 18px;
+      height: 13px;
+      object-fit: cover;
+      border-radius: 2px;
+      vertical-align: middle;
+      margin-left: 5px;
+      box-shadow: 0 0 0 1px rgba(255,255,255,0.15);
+      display: inline-block;
+    }
     input, textarea, select {
       width: 100%; background: #0f1117; color: var(--text); border: 1px solid var(--border);
       border-radius: 10px; padding: 10px 12px; font-size: 14px; margin-top: 6px; margin-bottom: 10px;
@@ -129,6 +138,7 @@
       background: var(--accent); color: #fff; border: none; border-radius: 10px;
       padding: 9px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
     }
+    button.btn:disabled { opacity: 0.6; cursor: not-allowed; }
     button.btn-secondary, a.btn-secondary {
       background: #232735; color: var(--text); border: 1px solid var(--border);
       border-radius: 10px; padding: 7px 11px; font-size: 12px; font-weight: 600;
@@ -285,9 +295,10 @@
           <input id="prof-wallet" type="text" placeholder="GABC..." />
         </div>
 
+        <div id="edit-save-msg" class="meta" style="margin-bottom:8px;"></div>
         <div class="row">
           <span class="meta">Saving requires a rewarded ad</span>
-          <button class="btn" onclick="saveProfile()">Watch Ad & Save</button>
+          <button id="save-profile-btn" class="btn" type="button" onclick="saveProfile()">Watch Ad & Save</button>
         </div>
       </div>
 
@@ -317,6 +328,7 @@
     let selectedBg = "bg_purple";
     let followedUids = new Set();
     let openCommentPosts = new Set();
+    let savingProfile = false;
 
     const AVATARS = [
       { id: "av_initials", icon: "AB" }, { id: "av_pi", icon: "π" },
@@ -352,17 +364,45 @@
       "Poland", "Netherlands", "Sweden", "Argentina", "Colombia", "Other"
     ];
 
-    const COUNTRY_FLAGS = {
-      India: "🇮🇳", "United States": "🇺🇸", "United Kingdom": "🇬🇧", Canada: "🇨🇦",
-      Australia: "🇦🇺", Philippines: "🇵🇭", Nigeria: "🇳🇬", "South Korea": "🇰🇷",
-      Vietnam: "🇻🇳", Indonesia: "🇮🇩", Germany: "🇩🇪", France: "🇫🇷",
-      Spain: "🇪🇸", Italy: "🇮🇹", Brazil: "🇧🇷", Mexico: "🇲🇽", Japan: "🇯🇵",
-      China: "🇨🇳", Singapore: "🇸🇬", Malaysia: "🇲🇾", UAE: "🇦🇪",
-      "Saudi Arabia": "🇸🇦", Pakistan: "🇵🇰", Bangladesh: "🇧🇩", Nepal: "🇳🇵",
-      "Sri Lanka": "🇱🇰", "South Africa": "🇿🇦", Kenya: "🇰🇪", Ghana: "🇬🇭",
-      Egypt: "🇪🇬", Turkey: "🇹🇷", Russia: "🇷🇺", Ukraine: "🇺🇦",
-      Poland: "🇵🇱", Netherlands: "🇳🇱", Sweden: "🇸🇪", Argentina: "🇦🇷",
-      Colombia: "🇨🇴", Other: "🌐"
+    const COUNTRY_CODES = {
+      India: "in",
+      "United States": "us",
+      "United Kingdom": "gb",
+      Canada: "ca",
+      Australia: "au",
+      Philippines: "ph",
+      Nigeria: "ng",
+      "South Korea": "kr",
+      Vietnam: "vn",
+      Indonesia: "id",
+      Germany: "de",
+      France: "fr",
+      Spain: "es",
+      Italy: "it",
+      Brazil: "br",
+      Mexico: "mx",
+      Japan: "jp",
+      China: "cn",
+      Singapore: "sg",
+      Malaysia: "my",
+      UAE: "ae",
+      "Saudi Arabia": "sa",
+      Pakistan: "pk",
+      Bangladesh: "bd",
+      Nepal: "np",
+      "Sri Lanka": "lk",
+      "South Africa": "za",
+      Kenya: "ke",
+      Ghana: "gh",
+      Egypt: "eg",
+      Turkey: "tr",
+      Russia: "ru",
+      Ukraine: "ua",
+      Poland: "pl",
+      Netherlands: "nl",
+      Sweden: "se",
+      Argentina: "ar",
+      Colombia: "co"
     };
 
     const BADGE_INFO = {
@@ -376,14 +416,27 @@
       community: { label: "Community", cls: "",        tip: "Verified Talkexpress member" }
     };
 
-    function setStatus(msg) { document.getElementById("status").textContent = msg || ""; }
+    function setStatus(msg) {
+      document.getElementById("status").textContent = msg || "";
+    }
 
     function escapeHtml(str) {
-      return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
     }
 
     function countryFlag(name) {
-      return COUNTRY_FLAGS[name] ? ` ${COUNTRY_FLAGS[name]}` : "";
+      if (!name) return "";
+      const code = COUNTRY_CODES[name];
+      if (!code) {
+        return name === "Other"
+          ? ` <svg class="flag-svg" viewBox="0 0 24 18" aria-label="Globe"><rect width="24" height="18" fill="#1e293b"/><circle cx="12" cy="9" r="6" fill="none" stroke="#93c5fd" stroke-width="1.5"/><path d="M6 9h12M12 3a9 9 0 010 12M12 3a9 9 0 000 12" fill="none" stroke="#93c5fd" stroke-width="1"/></svg>`
+          : "";
+      }
+      return `<img class="flag-svg" src="https://flagcdn.com/${code}.svg" alt="${escapeHtml(name)}" title="${escapeHtml(name)}" loading="lazy" />`;
     }
 
     function timeAgo(ts) {
@@ -452,46 +505,35 @@
       const editCard = document.getElementById("profile-edit");
       if (!currentUser) { editCard.style.display = "none"; return; }
       editCard.style.display = show ? "block" : "none";
+      const msgEl = document.getElementById("edit-save-msg");
+      if (msgEl) msgEl.textContent = "";
       if (show) {
         document.getElementById("wallet-edit-box").style.display = "block";
         editCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
     }
 
-    function onDollarClick(walletAddr, isOwnProfile) {
-      const isEditing = document.getElementById("profile-edit").style.display === "block";
-      if (isOwnProfile && isEditing) {
-        const box = document.getElementById("wallet-edit-box");
-        box.style.display = box.style.display === "none" ? "block" : "none";
-        document.getElementById("prof-wallet").focus();
-        return;
+    async function watchRewardedAd() {
+      if (window.Pi && window.Pi.Ads && typeof window.Pi.Ads.showAd === "function") {
+        try {
+          const res = await window.Pi.Ads.showAd("rewarded");
+          if (res === false) return false;
+          if (res && (res.result === "AD_REWARDED" || res.adWatched === true || res.rewarded === true)) {
+            return true;
+          }
+          return res?.result !== "AD_CLOSED" && res?.cancelled !== true;
+        } catch (err) {
+          if (appConfig.demoMode) return true;
+          setStatus("Ad check failed: " + (err?.message || "try again"));
+          return false;
+        }
       }
-      copyWallet(walletAddr);
-    }
-
-   async function watchRewardedAd() {
-  if (window.Pi && window.Pi.Ads && typeof window.Pi.Ads.showAd === "function") {
-    try {
-      const res = await window.Pi.Ads.showAd("rewarded");
-      if (res === false) return false;
-      if (res && (res.result === "AD_REWARDED" || res.adWatched === true || res.rewarded === true)) {
-        return true;
+      if (appConfig.demoMode) {
+        return confirm("Demo Mode: Simulate watching a short rewarded ad to save profile updates?");
       }
-      // If Pi Browser returns an object without an explicit cancel flag, allow in demo or treat as watched
-      return res?.result !== "AD_CLOSED" && res?.cancelled !== true;
-    } catch (err) {
-      if (appConfig.demoMode) return true;
-      setStatus("Ad check failed: " + (err?.message || "try again"));
+      setStatus("Open inside Pi Browser to watch a rewarded ad and save profile updates.");
       return false;
     }
-  }
-  if (appConfig.demoMode) {
-    return confirm("Demo Mode: Simulate watching a short rewarded ad to save profile updates?");
-  }
-  setStatus("Open inside Pi Browser to watch a rewarded ad and save profile updates.");
-  return false;
-}
-
 
     function buildProfileSelectors() {
       const countrySel = document.getElementById("prof-country");
@@ -948,134 +990,110 @@
     }
 
     function renderProfile() {
-  const box = document.getElementById("profile-summary");
-  if (!currentUser) {
-    box.innerHTML = `<div class="meta">Sign in to view your badges, Trust Score, followers, and donation wallet.</div>`;
-    return;
-  }
-  const badges = getUserBadges(currentUser).map(renderBadgeChip).join(" ");
-  const walletAddr = currentUser.wallet_address || "";
-  const walletEsc = escapeHtml(walletAddr);
-  const walletShort = walletAddr
-    ? `${walletAddr.slice(0, 6)}...${walletAddr.slice(-4)}`
-    : "Add Wallet";
-  const walletCapsule = `<button type="button" class="badge wallet-pill" title="${walletAddr ? "Copy Pi donation wallet" : "Edit profile to add Pi donation wallet"}" onclick="${walletAddr ? `copyWallet('${walletEsc}')` : "toggleProfileEdit(true)"}">📋 ${escapeHtml(walletShort)}</button>`;
+      const box = document.getElementById("profile-summary");
+      if (!currentUser) {
+        box.innerHTML = `<div class="meta">Sign in to view your badges, Trust Score, followers, and donation wallet.</div>`;
+        return;
+      }
+      const badges = getUserBadges(currentUser).map(renderBadgeChip).join(" ");
+      const walletAddr = currentUser.wallet_address || "";
+      const walletEsc = escapeHtml(walletAddr);
+      const walletShort = walletAddr
+        ? `${walletAddr.slice(0, 6)}...${walletAddr.slice(-4)}`
+        : "Add Wallet";
+      const walletCapsule = `<button type="button" class="badge wallet-pill" title="${walletAddr ? "Copy Pi donation wallet" : "Edit profile to add Pi donation wallet"}" onclick="${walletAddr ? `copyWallet('${walletEsc}')` : "toggleProfileEdit(true)"}">📋 ${escapeHtml(walletShort)}</button>`;
 
-  box.innerHTML = `
-    <div class="row">
-      <div class="user-head">
-        ${renderAvatarHtml(currentUser, "lg")}
-        <div>
-          <strong>${escapeHtml(currentUser.display_name || currentUser.username)}${countryFlag(currentUser.country)}</strong>
-          <div class="meta">@${escapeHtml(currentUser.username)}</div>
+      box.innerHTML = `
+        <div class="row">
+          <div class="user-head">
+            ${renderAvatarHtml(currentUser, "lg")}
+            <div>
+              <strong>${escapeHtml(currentUser.display_name || currentUser.username)}${countryFlag(currentUser.country)}</strong>
+              <div class="meta">@${escapeHtml(currentUser.username)}</div>
+            </div>
+          </div>
+          <div class="row">
+            <span class="badge ${trustClass(currentUser.trust_score)}">Trust ${Number(currentUser.trust_score ?? 50)} / 100</span>
+            <button class="btn-secondary" onclick="toggleProfileEdit(document.getElementById('profile-edit').style.display === 'none')">Edit Profile</button>
+          </div>
         </div>
-      </div>
-      <div class="row">
-        <span class="badge ${trustClass(currentUser.trust_score)}">Trust ${Number(currentUser.trust_score ?? 50)} / 100</span>
-        <button class="btn-secondary" onclick="toggleProfileEdit(document.getElementById('profile-edit').style.display === 'none')">Edit Profile</button>
-      </div>
-    </div>
-    <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:10px; align-items:center;">${badges} ${walletCapsule}</div>
-    <div class="stats-row">
-      <span><strong>${Number(currentUser.followers_count || 0)}</strong> Followers</span>
-      <span><strong>${Number(currentUser.following_count || 0)}</strong> Following</span>
-      <span>Tier: <strong>${escapeHtml(currentUser.plan_tier || "free")}</strong></span>
-    </div>
-    <div class="post-body">${escapeHtml(currentUser.bio || "No bio yet.")}</div>
-    <div id="profile-save-msg" class="meta"></div>
-  `;
+        <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:10px; align-items:center;">${badges} ${walletCapsule}</div>
+        <div class="stats-row">
+          <span><strong>${Number(currentUser.followers_count || 0)}</strong> Followers</span>
+          <span><strong>${Number(currentUser.following_count || 0)}</strong> Following</span>
+          <span>Tier: <strong>${escapeHtml(currentUser.plan_tier || "free")}</strong></span>
+        </div>
+        <div class="post-body">${escapeHtml(currentUser.bio || "No bio yet.")}</div>
+        <div id="profile-save-msg" class="meta"></div>
+      `;
 
-  selectedAvatar = currentUser.avatar_id || "av_initials";
-  selectedBg = currentUser.avatar_bg || "bg_purple";
-  document.getElementById("prof-display-name").value = currentUser.display_name || "";
-  document.getElementById("prof-bio").value = currentUser.bio || "";
-  document.getElementById("prof-wallet").value = currentUser.wallet_address || "";
-  buildProfileSelectors();
-}
-
-let savingProfile = false;
-async function saveProfile() {
-  if (!currentUser || savingProfile) return;
-  savingProfile = true;
-  try {
-    setStatus("Checking rewarded ad...");
-    const okAd = await watchRewardedAd();
-    if (!okAd) {
-      setStatus("Save cancelled — rewarded ad was not completed.");
-      return;
+      selectedAvatar = currentUser.avatar_id || "av_initials";
+      selectedBg = currentUser.avatar_bg || "bg_purple";
+      document.getElementById("prof-display-name").value = currentUser.display_name || "";
+      document.getElementById("prof-bio").value = currentUser.bio || "";
+      document.getElementById("prof-wallet").value = currentUser.wallet_address || "";
+      buildProfileSelectors();
     }
-
-    const displayName = document.getElementById("prof-display-name").value.trim();
-    const country = document.getElementById("prof-country").value;
-    const bio = document.getElementById("prof-bio").value.trim();
-    const walletAddress = document.getElementById("prof-wallet").value.trim();
-
-    const resp = await fetch("/api/profile", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        uid: currentUser.uid,
-        displayName,
-        country,
-        avatarId: selectedAvatar,
-        avatarBg: selectedBg,
-        bio,
-        walletAddress
-      })
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.ok) {
-      const errMsg = data.error || `Save failed (HTTP ${resp.status})`;
-      setStatus(errMsg);
-      const msgEl = document.getElementById("profile-save-msg");
-      if (msgEl) msgEl.textContent = errMsg;
-      return;
-    }
-    currentUser = data.user;
-    localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
-    updateAuthUI();
-    toggleProfileEdit(false);
-    setStatus("Profile saved after rewarded ad.");
-    loadPosts();
-  } catch (err) {
-    setStatus("Network error while saving: " + (err?.message || "unknown"));
-  } finally {
-    savingProfile = false;
-  }
-}
-
 
     async function saveProfile() {
-      if (!currentUser) return;
-      const okAd = await watchRewardedAd();
-      if (!okAd) return setStatus("Watch the rewarded ad to save profile updates.");
+      if (!currentUser || savingProfile) return;
+      savingProfile = true;
+      const btn = document.getElementById("save-profile-btn");
+      const msgEl = document.getElementById("edit-save-msg");
+      if (btn) btn.disabled = true;
+      if (msgEl) msgEl.textContent = "Checking rewarded ad...";
 
-      const displayName = document.getElementById("prof-display-name").value.trim();
-      const country = document.getElementById("prof-country").value;
-      const bio = document.getElementById("prof-bio").value.trim();
-      const walletAddress = document.getElementById("prof-wallet").value.trim();
+      try {
+        setStatus("Checking rewarded ad...");
+        const okAd = await watchRewardedAd();
+        if (!okAd) {
+          const msg = "Save cancelled — rewarded ad was not completed.";
+          setStatus(msg);
+          if (msgEl) msgEl.textContent = msg;
+          return;
+        }
 
-      const resp = await fetch("/api/profile", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+        const displayNameInput = document.getElementById("prof-display-name").value.trim();
+        const countryInput = document.getElementById("prof-country").value;
+        const bioInput = document.getElementById("prof-bio").value.trim();
+        const walletInput = document.getElementById("prof-wallet").value.trim();
+
+        const payload = {
           uid: currentUser.uid,
-          displayName,
-          country,
-          avatarId: selectedAvatar,
-          avatarBg: selectedBg,
-          bio,
-          walletAddress
-        })
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.ok) return setStatus(data.error || "Could not update profile.");
-      currentUser = data.user;
-      localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
-      updateAuthUI();
-      toggleProfileEdit(false);
-      setStatus("Profile saved after rewarded ad.");
-      loadPosts();
+          displayName: displayNameInput !== "" ? displayNameInput : (currentUser.display_name || ""),
+          country: countryInput !== "" ? countryInput : (currentUser.country || ""),
+          avatarId: selectedAvatar || currentUser.avatar_id || "av_initials",
+          avatarBg: selectedBg || currentUser.avatar_bg || "bg_purple",
+          bio: bioInput !== "" ? bioInput : (currentUser.bio || ""),
+          walletAddress: walletInput !== "" ? walletInput : (currentUser.wallet_address || "")
+        };
+
+        const resp = await fetch("/api/profile", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          const errMsg = data.error || `Save failed (HTTP ${resp.status})`;
+          setStatus(errMsg);
+          if (msgEl) msgEl.textContent = errMsg;
+          return;
+        }
+        currentUser = data.user;
+        localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
+        updateAuthUI();
+        toggleProfileEdit(false);
+        setStatus("Profile saved.");
+        loadPosts();
+      } catch (err) {
+        const errMsg = "Network error while saving: " + (err?.message || "unknown");
+        setStatus(errMsg);
+        if (msgEl) msgEl.textContent = errMsg;
+      } finally {
+        savingProfile = false;
+        if (btn) btn.disabled = false;
+      }
     }
 
     async function setDemoTier(tier) {
