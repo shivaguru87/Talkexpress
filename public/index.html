@@ -1036,22 +1036,68 @@
     }
 
     async function saveProfile() {
-      if (!currentUser || savingProfile) return;
-      savingProfile = true;
-      const btn = document.getElementById("save-profile-btn");
-      const msgEl = document.getElementById("edit-save-msg");
-      if (btn) btn.disabled = true;
-      if (msgEl) msgEl.textContent = "Checking rewarded ad...";
+  if (!currentUser || savingProfile) return;
+  savingProfile = true;
+  const btn = document.getElementById("save-profile-btn");
+  const msgEl = document.getElementById("edit-save-msg");
+  if (btn) btn.disabled = true;
+  if (msgEl) msgEl.textContent = appConfig.demoMode ? "Saving (Demo Mode)..." : "Checking rewarded ad...";
 
-      try {
-        setStatus("Checking rewarded ad...");
-        const okAd = await watchRewardedAd();
-        if (!okAd) {
-          const msg = "Save cancelled — rewarded ad was not completed.";
-          setStatus(msg);
-          if (msgEl) msgEl.textContent = msg;
-          return;
-        }
+  try {
+    if (!appConfig.demoMode) {
+      setStatus("Checking rewarded ad...");
+      const okAd = await watchRewardedAd();
+      if (!okAd) {
+        const msg = "Save cancelled — rewarded ad was not completed.";
+        setStatus(msg);
+        if (msgEl) msgEl.textContent = msg;
+        return;
+      }
+    }
+
+    const displayNameInput = document.getElementById("prof-display-name").value.trim();
+    const countryInput = document.getElementById("prof-country").value;
+    const bioInput = document.getElementById("prof-bio").value.trim();
+    const walletInput = document.getElementById("prof-wallet").value.trim();
+
+    const payload = {
+      uid: currentUser.uid,
+      displayName: displayNameInput !== "" ? displayNameInput : (currentUser.display_name || ""),
+      country: countryInput !== "" ? countryInput : (currentUser.country || ""),
+      avatarId: selectedAvatar || currentUser.avatar_id || "av_initials",
+      avatarBg: selectedBg || currentUser.avatar_bg || "bg_purple",
+      bio: bioInput !== "" ? bioInput : (currentUser.bio || ""),
+      walletAddress: walletInput !== "" ? walletInput : (currentUser.wallet_address || "")
+    };
+
+    const resp = await fetch("/api/profile", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      const errMsg = data.error || `Save failed (HTTP ${resp.status})`;
+      setStatus(errMsg);
+      if (msgEl) msgEl.textContent = errMsg;
+      return;
+    }
+    currentUser = data.user;
+    localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
+    updateAuthUI();
+    toggleProfileEdit(false);
+    setStatus(appConfig.demoMode ? "Profile saved (Demo Mode — ad bypassed)." : "Profile saved.");
+    loadPosts();
+  } catch (err) {
+    const errMsg = "Network error while saving: " + (err?.message || "unknown");
+    setStatus(errMsg);
+    if (msgEl) msgEl.textContent = errMsg;
+  } finally {
+    savingProfile = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
 
         const displayNameInput = document.getElementById("prof-display-name").value.trim();
         const countryInput = document.getElementById("prof-country").value;
