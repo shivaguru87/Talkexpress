@@ -1060,14 +1060,14 @@
     const bioInput = document.getElementById("prof-bio").value.trim();
     const walletInput = document.getElementById("prof-wallet").value.trim();
 
-    const payload = {
+        const payload = {
       uid: currentUser.uid,
-      displayName: displayNameInput !== "" ? displayNameInput : (currentUser.display_name || ""),
-      country: countryInput !== "" ? countryInput : (currentUser.country || ""),
+      displayName: displayNameInput,
+      country: countryInput,
       avatarId: selectedAvatar || currentUser.avatar_id || "av_initials",
       avatarBg: selectedBg || currentUser.avatar_bg || "bg_purple",
-      bio: bioInput !== "" ? bioInput : (currentUser.bio || ""),
-      walletAddress: walletInput !== "" ? walletInput : (currentUser.wallet_address || "")
+      bio: bioInput,
+      walletAddress: walletInput
     };
 
     const resp = await fetch("/api/profile", {
