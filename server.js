@@ -140,10 +140,27 @@ async function initDb() {
       body TEXT NOT NULL,
       link_url TEXT,
       upvotes INT NOT NULL DEFAULT 0,
+      fires INT NOT NULL DEFAULT 0,
+      dislikes INT NOT NULL DEFAULT 0,
+      flags INT NOT NULL DEFAULT 0,
+      views INT NOT NULL DEFAULT 0,
       created_at BIGINT NOT NULL
     );
+    ALTER TABLE posts ADD COLUMN IF NOT EXISTS fires INT NOT NULL DEFAULT 0;
+    ALTER TABLE posts ADD COLUMN IF NOT EXISTS dislikes INT NOT NULL DEFAULT 0;
+    ALTER TABLE posts ADD COLUMN IF NOT EXISTS flags INT NOT NULL DEFAULT 0;
+    ALTER TABLE posts ADD COLUMN IF NOT EXISTS views INT NOT NULL DEFAULT 0;
     CREATE INDEX IF NOT EXISTS idx_posts_created_at ON posts (created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_posts_parent_id ON posts (parent_id);
+
+    CREATE TABLE IF NOT EXISTS post_reactions (
+      post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      created_at BIGINT NOT NULL,
+      PRIMARY KEY (post_id, uid, kind)
+    );
+    CREATE INDEX IF NOT EXISTS idx_post_reactions_post ON post_reactions (post_id);
 
     CREATE TABLE IF NOT EXISTS predictions (
       id TEXT PRIMARY KEY,
@@ -325,7 +342,13 @@ app.patch("/api/profile", async (req, res) => {
        WHERE uid = $9 RETURNING *`,
       [cleanDisplayName, cleanCountry, cleanAvatar, cleanBg, cleanBio, cleanWallet, walletChanged, Date.now(), uid]
     );
-    return res.json({ ok: true, user: decorateUser(result.rows[0]) });
+    const counts = await pool.query(
+      `SELECT
+         (SELECT COUNT(*)::int FROM follows WHERE following_uid = $1) AS followers_count,
+         (SELECT COUNT(*)::int FROM follows WHERE follower_uid = $1) AS following_count`,
+      [uid]
+    );
+    return res.json({ ok: true, user: { ...decorateUser(result.rows[0]), ...counts.rows[0] } });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
@@ -363,14 +386,24 @@ app.get("/api/posts", async (req, res) => {
   const feed = String(req.query.feed || "all");
   const uid = String(req.query.uid || "");
   const params = [];
-  let where = "";
+  let where = `WHERE p.parent_id IS NULL`;
   if (feed === "following" && uid) {
     params.push(uid);
-    where = `WHERE p.author_uid IN (SELECT following_uid FROM follows WHERE follower_uid = $1)`;
+    where += ` AND p.author_uid IN (SELECT following_uid FROM follows WHERE follower_uid = $1)`;
   }
+
+  const userReactionsSelect = uid
+    ? `, COALESCE(
+         (SELECT ARRAY_AGG(pr.kind) FROM post_reactions pr WHERE pr.post_id = p.id AND pr.uid = $${params.push(uid)}),
+         ARRAY[]::text[]
+       ) AS my_reactions`
+    : `, ARRAY[]::text[] AS my_reactions`;
+
   const result = await pool.query(
     `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
-            u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at
+            u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at,
+            (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = p.id) AS comment_count
+            ${userReactionsSelect}
      FROM posts p
      JOIN users u ON u.uid = p.author_uid
      ${where}
@@ -424,6 +457,79 @@ app.post("/api/posts", async (req, res) => {
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
+});
+
+app.post("/api/posts/:id/react", async (req, res) => {
+  try {
+    const { uid, kind } = req.body || {};
+    const postId = req.params.id;
+    if (!uid || !["fire", "dislike", "flag"].includes(kind)) {
+      return res.status(400).json({ ok: false, error: "Invalid reaction." });
+    }
+    const existing = await pool.query(
+      `SELECT 1 FROM post_reactions WHERE post_id = $1 AND uid = $2 AND kind = $3`,
+      [postId, uid, kind]
+    );
+    let active = false;
+    if (existing.rows.length) {
+      await pool.query(
+        `DELETE FROM post_reactions WHERE post_id = $1 AND uid = $2 AND kind = $3`,
+        [postId, uid, kind]
+      );
+    } else {
+      await pool.query(
+        `INSERT INTO post_reactions (post_id, uid, kind, created_at) VALUES ($1, $2, $3, $4)`,
+        [postId, uid, kind, Date.now()]
+      );
+      active = true;
+    }
+
+    const counts = await pool.query(
+      `SELECT
+         COUNT(*) FILTER (WHERE kind = 'fire')::int AS fires,
+         COUNT(*) FILTER (WHERE kind = 'dislike')::int AS dislikes,
+         COUNT(*) FILTER (WHERE kind = 'flag')::int AS flags
+       FROM post_reactions WHERE post_id = $1`,
+      [postId]
+    );
+    const { fires, dislikes, flags } = counts.rows[0];
+    await pool.query(
+      `UPDATE posts SET fires = $1, dislikes = $2, flags = $3 WHERE id = $4`,
+      [fires, dislikes, flags, postId]
+    );
+
+    if (kind === "flag" && active && flags >= 3) {
+      const pRes = await pool.query(`SELECT author_uid FROM posts WHERE id = $1`, [postId]);
+      if (pRes.rows.length) {
+        await adjustTrust(pRes.rows[0].author_uid, -3, "Post flagged by multiple users");
+      }
+    }
+    return res.json({ ok: true, active, fires, dislikes, flags });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post("/api/posts/:id/view", async (req, res) => {
+  try {
+    await pool.query(`UPDATE posts SET views = views + 1 WHERE id = $1`, [req.params.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.get("/api/posts/:id/comments", async (req, res) => {
+  const result = await pool.query(
+    `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg, u.trust_score, u.is_founder
+     FROM posts p
+     JOIN users u ON u.uid = p.author_uid
+     WHERE p.parent_id = $1
+     ORDER BY p.created_at ASC
+     LIMIT 100`,
+    [req.params.id]
+  );
+  res.json({ ok: true, comments: result.rows });
 });
 
 app.get("/api/predictions", async (req, res) => {
@@ -615,7 +721,7 @@ app.post("/api/admin/reset-demo", async (req, res) => {
   if (!isFounder(caller)) {
     return res.status(403).json({ ok: false, error: "Founder only." });
   }
-  await pool.query(`TRUNCATE TABLE follows, dms, prediction_votes, predictions, posts, trust_events, user_blocks, users CASCADE`);
+  await pool.query(`TRUNCATE TABLE post_reactions, follows, dms, prediction_votes, predictions, posts, trust_events, user_blocks, users CASCADE`);
   res.json({ ok: true, message: "Demo tables wiped. Feedback preserved." });
 });
 

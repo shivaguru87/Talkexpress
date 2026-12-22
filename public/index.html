@@ -127,7 +127,12 @@
       border-radius: 10px; padding: 7px 11px; font-size: 12px; font-weight: 600;
       cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;
     }
-    button.btn-secondary.following { border-color: var(--ok); color: #86efac; }
+    button.btn-secondary.following, button.btn-secondary.active-react { border-color: var(--accent); background: var(--accent-soft); color: #fff; }
+    button.btn-dollar {
+      background: rgba(34, 197, 94, 0.14); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.45);
+      border-radius: 999px; width: 32px; height: 32px; font-weight: 800; font-size: 14px;
+      cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    }
     button.btn-danger {
       background: transparent; color: #fca5a5; border: 1px solid #7f1d1d;
       border-radius: 10px; padding: 6px 10px; font-size: 12px; cursor: pointer;
@@ -139,7 +144,7 @@
     }
     .meta { font-size: 12px; color: var(--muted); }
     .post-body { margin: 8px 0; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
-    .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
     .opt-btn {
       width: 100%; text-align: left; background: #0f1117; color: var(--text);
       border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px;
@@ -150,9 +155,15 @@
       border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a;
       padding: 8px 10px; border-radius: 10px; margin-bottom: 10px;
     }
-    .wallet-box { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #d8b4fe; }
+    .wallet-box { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #d8b4fe; margin-top: 8px; }
     .stats-row { display: flex; gap: 14px; margin-top: 8px; font-size: 13px; color: var(--muted); }
     .stats-row strong { color: var(--text); }
+    .comment-box {
+      display: none; margin-top: 10px; border-top: 1px solid var(--border); padding-top: 10px;
+    }
+    .comment-item {
+      padding: 8px; border-radius: 10px; background: #12151d; margin-bottom: 6px; font-size: 13px;
+    }
   </style>
 </head>
 <body>
@@ -191,11 +202,11 @@
     <section id="tab-feed" class="panel active">
       <div class="card">
         <div class="meta">New text note (no images/videos — links open inside Pi Browser)</div>
-        <textarea id="post-body" maxlength="500" placeholder="Share an update, idea, or question..."></textarea>
+        <textarea id="post-body" maxlength="500" placeholder="What's happening on Pi?"></textarea>
         <input id="post-link" type="url" placeholder="Optional link (https://... or pi://...)" />
         <div class="row">
           <span class="meta">Max 500 chars</span>
-          <button class="btn" onclick="createPost()">Post Note</button>
+          <button class="btn" onclick="createPost()">Post</button>
         </div>
       </div>
 
@@ -239,6 +250,11 @@
       </div>
 
       <div class="card" id="profile-edit" style="display:none;">
+        <div class="row" style="margin-bottom:8px;">
+          <strong>Edit Profile</strong>
+          <button class="btn-secondary" onclick="toggleProfileEdit(false)">Cancel</button>
+        </div>
+
         <label class="meta">Display Name (real @username stays visible beside it)</label>
         <input id="prof-display-name" type="text" maxlength="30" placeholder="e.g. Alex Builder" />
 
@@ -254,13 +270,18 @@
         <label class="meta">Bio</label>
         <input id="prof-bio" type="text" maxlength="200" placeholder="Short bio (max 200 chars)" />
 
-        <div class="warn-box">
-          <strong>Zero-custody donation wallet:</strong> Only paste your <strong>public Pi receiving address</strong> (starts with <code>G</code>, 56 chars). Never enter your 24-word passphrase.
+        <div id="wallet-edit-box">
+          <div class="warn-box">
+            <strong>Zero-custody donation wallet:</strong> Only paste your <strong>public Pi receiving address</strong> (starts with <code>G</code>, 56 chars). Never enter your 24-word passphrase.
+          </div>
+          <label class="meta">Public Pi Donation Wallet (G...)</label>
+          <input id="prof-wallet" type="text" placeholder="GABC..." />
         </div>
-        <label class="meta">Public Pi Donation Wallet (G...)</label>
-        <input id="prof-wallet" type="text" placeholder="GABC..." />
 
-        <button class="btn" onclick="saveProfile()">Save Profile</button>
+        <div class="row">
+          <span class="meta">Saving requires a rewarded ad</span>
+          <button class="btn" onclick="saveProfile()">Watch Ad & Save</button>
+        </div>
       </div>
 
       <div class="card" id="demo-tier-card" style="display:none;">
@@ -288,6 +309,7 @@
     let selectedAvatar = "av_initials";
     let selectedBg = "bg_purple";
     let followedUids = new Set();
+    let openCommentPosts = new Set();
 
     const AVATARS = [
       { id: "av_initials", icon: "AB" }, { id: "av_pi", icon: "π" },
@@ -323,6 +345,19 @@
       "Poland", "Netherlands", "Sweden", "Argentina", "Colombia", "Other"
     ];
 
+    const COUNTRY_FLAGS = {
+      India: "🇮🇳", "United States": "🇺🇸", "United Kingdom": "🇬🇧", Canada: "🇨🇦",
+      Australia: "🇦🇺", Philippines: "🇵🇭", Nigeria: "🇳🇬", "South Korea": "🇰🇷",
+      Vietnam: "🇻🇳", Indonesia: "🇮🇩", Germany: "🇩🇪", France: "🇫🇷",
+      Spain: "🇪🇸", Italy: "🇮🇹", Brazil: "🇧🇷", Mexico: "🇲🇽", Japan: "🇯🇵",
+      China: "🇨🇳", Singapore: "🇸🇬", Malaysia: "🇲🇾", UAE: "🇦🇪",
+      "Saudi Arabia": "🇸🇦", Pakistan: "🇵🇰", Bangladesh: "🇧🇩", Nepal: "🇳🇵",
+      "Sri Lanka": "🇱🇰", "South Africa": "🇿🇦", Kenya: "🇰🇪", Ghana: "🇬🇭",
+      Egypt: "🇪🇬", Turkey: "🇹🇷", Russia: "🇷🇺", Ukraine: "🇺🇦",
+      Poland: "🇵🇱", Netherlands: "🇳🇱", Sweden: "🇸🇪", Argentina: "🇦🇷",
+      Colombia: "🇨🇴", Other: "🌐"
+    };
+
     const BADGE_INFO = {
       founder:   { label: "Founder",   cls: "founder", tip: "Founder of Talkexpress" },
       unlimited: { label: "Unlimited", cls: "vip",     tip: "Unlimited posting & DM access" },
@@ -340,9 +375,21 @@
       return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     }
 
-    function shortWallet(addr) {
-      if (!addr || addr.length < 12) return addr || "";
-      return addr.slice(0, 6) + "..." + addr.slice(-4);
+    function countryFlag(name) {
+      return COUNTRY_FLAGS[name] ? ` ${COUNTRY_FLAGS[name]}` : "";
+    }
+
+    function timeAgo(ts) {
+      const diff = Math.max(0, Math.floor((Date.now() - Number(ts || 0)) / 1000));
+      if (diff < 10) return "just now";
+      if (diff < 60) return `${diff}s ago`;
+      const m = Math.floor(diff / 60);
+      if (m < 60) return `${m}m ago`;
+      const h = Math.floor(m / 60);
+      if (h < 24) return `${h}h ago`;
+      const d = Math.floor(h / 24);
+      if (d < 7) return `${d}d ago`;
+      return new Date(Number(ts)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
     }
 
     function trustClass(score) {
@@ -350,10 +397,6 @@
       if (n >= 80) return "trust-high";
       if (n < 40) return "trust-low";
       return "trust-mid";
-    }
-
-    function isRecentlyUpdated(ts) {
-      return Number(ts || 0) > 0 && Date.now() - Number(ts) < 48 * 3600 * 1000;
     }
 
     function renderAvatarHtml(user, extraCls = "") {
@@ -389,6 +432,7 @@
     }
 
     async function copyWallet(addr) {
+      if (!addr) return setStatus("No donation wallet set yet.");
       try {
         await navigator.clipboard.writeText(addr);
         setStatus("Copied Pi wallet address. Donate directly from your Pi Wallet.");
@@ -397,11 +441,49 @@
       }
     }
 
+    function toggleProfileEdit(show) {
+      const editCard = document.getElementById("profile-edit");
+      if (!currentUser) { editCard.style.display = "none"; return; }
+      editCard.style.display = show ? "block" : "none";
+      if (show) {
+        document.getElementById("wallet-edit-box").style.display = "block";
+        editCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }
+
+    function onDollarClick(walletAddr, isOwnProfile) {
+      const isEditing = document.getElementById("profile-edit").style.display === "block";
+      if (isOwnProfile && isEditing) {
+        const box = document.getElementById("wallet-edit-box");
+        box.style.display = box.style.display === "none" ? "block" : "none";
+        document.getElementById("prof-wallet").focus();
+        return;
+      }
+      copyWallet(walletAddr);
+    }
+
+    async function watchRewardedAd() {
+      if (window.Pi && window.Pi.Ads && typeof window.Pi.Ads.showAd === "function") {
+        try {
+          const res = await window.Pi.Ads.showAd("rewarded");
+          return res && res.result === "AD_REWARDED";
+        } catch {
+          return Boolean(appConfig.demoMode);
+        }
+      }
+      if (appConfig.demoMode) {
+        return confirm("Demo Mode: Simulate watching a short rewarded ad to save profile updates?");
+      }
+      setStatus("Open inside Pi Browser to watch a rewarded ad and save profile updates.");
+      return false;
+    }
+
     function buildProfileSelectors() {
       const countrySel = document.getElementById("prof-country");
       countrySel.innerHTML = COUNTRIES.map((c) =>
         `<option value="${escapeHtml(c)}">${c ? escapeHtml(c) : "Select country (optional)"}</option>`
       ).join("");
+      countrySel.value = currentUser?.country || "";
 
       const grid = document.getElementById("avatar-grid");
       grid.innerHTML = AVATARS.map((a) =>
@@ -465,7 +547,6 @@
       const btn = document.getElementById("auth-btn");
       if (currentUser) {
         btn.textContent = currentUser.display_name || ("@" + currentUser.username);
-        document.getElementById("profile-edit").style.display = "block";
         document.getElementById("demo-login-card").style.display = "none";
       } else {
         btn.textContent = "Sign In";
@@ -487,6 +568,7 @@
       updateAuthUI();
       setStatus(`Signed in as @${currentUser.username}`);
       loadDms();
+      loadPosts();
     }
 
     async function signIn() {
@@ -516,9 +598,11 @@
     async function loadPosts() {
       const list = document.getElementById("feed-list");
       try {
-        const qs = feedMode === "following" && currentUser
-          ? `?feed=following&uid=${encodeURIComponent(currentUser.uid)}`
-          : "";
+        const params = new URLSearchParams();
+        if (feedMode === "following" && currentUser) params.set("feed", "following");
+        if (currentUser) params.set("uid", currentUser.uid);
+        const qs = params.toString() ? `?${params.toString()}` : "";
+
         const resp = await fetch("/api/posts" + qs);
         const data = await resp.json();
         const posts = data.posts || [];
@@ -529,11 +613,13 @@
         list.innerHTML = posts.map((p) => {
           const primaryBadge = getUserBadges(p)[0];
           const displayName = p.display_name || ("@" + p.username);
-          const countryHtml = p.country ? `<span class="badge">${escapeHtml(p.country)}</span>` : "";
-          const walletHtml = p.wallet_address
-            ? `<button class="btn-secondary" onclick="copyWallet('${escapeHtml(p.wallet_address)}')">
-                 Donate ${escapeHtml(shortWallet(p.wallet_address))}${isRecentlyUpdated(p.wallet_updated_at) ? " (New)" : ""}
-               </button>` : "";
+          const myReacts = Array.isArray(p.my_reactions) ? p.my_reactions : [];
+          const hasFire = myReacts.includes("fire") ? "active-react" : "";
+          const hasDislike = myReacts.includes("dislike") ? "active-react" : "";
+          const hasFlag = myReacts.includes("flag") ? "active-react" : "";
+
+          const walletBtn = p.wallet_address
+            ? `<button class="btn-dollar" title="Copy Pi wallet address" onclick="copyWallet('${escapeHtml(p.wallet_address)}')">$</button>` : "";
           const linkHtml = p.link_url
             ? `<a class="link-chip" href="${escapeHtml(p.link_url)}" target="_blank" rel="noopener noreferrer">↗ ${escapeHtml(p.link_url)}</a>` : "";
           const isMe = currentUser && currentUser.uid === p.author_uid;
@@ -550,51 +636,126 @@
                   ${renderAvatarHtml(p)}
                   <div>
                     <div>
-                      <strong>${escapeHtml(displayName)}</strong>
+                      <strong>${escapeHtml(displayName)}${countryFlag(p.country)}</strong>
                       <span class="meta">@${escapeHtml(p.username)}</span>
                     </div>
                     <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:3px;">
                       ${renderBadgeChip(primaryBadge)}
                       <span class="badge ${trustClass(p.trust_score)}">Trust ${Number(p.trust_score ?? 50)}</span>
-                      ${countryHtml}
                     </div>
                   </div>
                 </div>
-                <span class="meta">${new Date(Number(p.created_at)).toLocaleString()}</span>
+                <div class="row">
+                  ${walletBtn}
+                  ${followBtn}
+                </div>
               </div>
               <div class="post-body">${escapeHtml(p.body)}</div>
               ${linkHtml}
+              <div class="meta" style="margin-top:4px;">${timeAgo(p.created_at)}</div>
               <div class="actions">
-                ${followBtn}
+                <button class="btn-secondary ${hasFire}" onclick="reactPost('${escapeHtml(p.id)}', 'fire')">🔥 ${Number(p.fires || 0)}</button>
+                <button class="btn-secondary" onclick="toggleComments('${escapeHtml(p.id)}')">💬 ${Number(p.comment_count || 0)}</button>
+                <button class="btn-secondary ${hasDislike}" onclick="reactPost('${escapeHtml(p.id)}', 'dislike')">👎 ${Number(p.dislikes || 0)}</button>
+                <button class="btn-secondary ${hasFlag}" onclick="reactPost('${escapeHtml(p.id)}', 'flag')">🚩 ${Number(p.flags || 0)}</button>
+                <span class="badge">👁 ${Number(p.views || 0)}</span>
                 <button class="btn-secondary" onclick="openDmWith('${escapeHtml(p.username)}')">DM</button>
                 <a class="btn-secondary" href="${talkchattProfileLink(p.username)}" target="_blank" rel="noopener noreferrer">Talkchatt ↗</a>
-                ${walletHtml}
                 ${blockBtn}
               </div>
+              <div id="comments-${escapeHtml(p.id)}" class="comment-box"></div>
             </div>
           `;
         }).join("");
+
+        for (const postId of openCommentPosts) {
+          renderComments(postId, false);
+        }
       } catch {
         list.innerHTML = `<div class="card meta">Failed to load feed.</div>`;
       }
     }
 
+    async function reactPost(postId, kind) {
+      if (!currentUser) return setStatus("Sign in to react.");
+      const resp = await fetch(`/api/posts/${encodeURIComponent(postId)}/react`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uid: currentUser.uid, kind })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (data.ok) loadPosts();
+      else setStatus(data.error || "Reaction failed.");
+    }
+
+    async function toggleComments(postId) {
+      const box = document.getElementById("comments-" + postId);
+      if (!box) return;
+      if (openCommentPosts.has(postId)) {
+        openCommentPosts.delete(postId);
+        box.style.display = "none";
+        return;
+      }
+      openCommentPosts.add(postId);
+      box.style.display = "block";
+      fetch(`/api/posts/${encodeURIComponent(postId)}/view`, { method: "POST" }).catch(() => {});
+      await renderComments(postId, true);
+    }
+
+    async function renderComments(postId, showLoading) {
+      const box = document.getElementById("comments-" + postId);
+      if (!box) return;
+      box.style.display = "block";
+      if (showLoading) box.innerHTML = `<div class="meta">Loading comments...</div>`;
+      const resp = await fetch(`/api/posts/${encodeURIComponent(postId)}/comments`);
+      const data = await resp.json().catch(() => ({}));
+      const comments = data.comments || [];
+      box.innerHTML = `
+        ${comments.map((c) => `
+          <div class="comment-item">
+            <strong>${escapeHtml(c.display_name || c.username)}${countryFlag(c.country)}</strong>
+            <span class="meta">@${escapeHtml(c.username)} · ${timeAgo(c.created_at)}</span>
+            <div style="margin-top:4px;">${escapeHtml(c.body)}</div>
+          </div>
+        `).join("") || `<div class="meta" style="margin-bottom:8px;">No comments yet.</div>`}
+        <div class="row">
+          <input id="cinput-${escapeHtml(postId)}" type="text" placeholder="Write a comment..." style="flex:1; margin:0;" />
+          <button class="btn" onclick="sendComment('${escapeHtml(postId)}')">Reply</button>
+        </div>
+      `;
+    }
+
+    async function sendComment(postId) {
+      if (!currentUser) return setStatus("Sign in to comment.");
+      const input = document.getElementById("cinput-" + postId);
+      const body = (input?.value || "").trim();
+      if (!body) return;
+      const resp = await fetch("/api/posts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uid: currentUser.uid, parentId: postId, body })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (data.ok) {
+        input.value = "";
+        loadPosts();
+      } else {
+        setStatus(data.error || "Could not reply.");
+      }
+    }
+
     async function toggleFollow(targetUid) {
       if (!currentUser) return setStatus("Sign in to follow users.");
-      try {
-        const resp = await fetch(`/api/users/${encodeURIComponent(targetUid)}/follow`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ followerUid: currentUser.uid })
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok) return setStatus(data.error || "Follow failed.");
-        if (data.following) followedUids.add(targetUid);
-        else followedUids.delete(targetUid);
-        loadPosts();
-      } catch {
-        setStatus("Follow endpoint not added in server.js yet.");
-      }
+      const resp = await fetch(`/api/users/${encodeURIComponent(targetUid)}/follow`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ followerUid: currentUser.uid })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) return setStatus(data.error || "Follow failed.");
+      if (data.following) followedUids.add(targetUid);
+      else followedUids.delete(targetUid);
+      loadPosts();
     }
 
     async function createPost() {
@@ -650,7 +811,7 @@
                   <span class="meta">${Number(pCounts[idx] || 0)} votes</span>
                 </button>
               `).join("")}
-              <div class="meta" style="margin-top:8px;">Closes: ${new Date(Number(pr.closes_at)).toLocaleString()}</div>
+              <div class="meta" style="margin-top:8px;">Closes: ${timeAgo(pr.closes_at)}</div>
             </div>
           `;
         }).join("");
@@ -721,6 +882,7 @@
                 <a class="btn-secondary" href="${talkchattProfileLink(peer)}" target="_blank" rel="noopener noreferrer">Talkchatt ↗</a>
               </div>
               <div class="post-body">${escapeHtml(m.body)}</div>
+              <div class="meta">${timeAgo(m.created_at)}</div>
               <div class="actions">
                 ${acceptBtn}
                 <button class="btn-secondary" onclick="openDmWith('${escapeHtml(peer)}')">Reply</button>
@@ -750,7 +912,11 @@
     }
 
     async function acceptDm(id) {
-      await fetch(`/api/dms/${encodeURIComponent(id)}/accept`, { method: "POST" });
+      await fetch(`/api/dms/${encodeURIComponent(id)}/accept`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uid: currentUser?.uid || "" })
+      });
       setStatus("DM request accepted.");
       loadDms();
     }
@@ -773,16 +939,21 @@
         return;
       }
       const badges = getUserBadges(currentUser).map(renderBadgeChip).join(" ");
+      const walletEsc = escapeHtml(currentUser.wallet_address || "");
       box.innerHTML = `
         <div class="row">
           <div class="user-head">
             ${renderAvatarHtml(currentUser, "lg")}
+            <button class="btn-dollar" title="Copy Pi donation wallet (or toggle wallet input in Edit mode)" onclick="onDollarClick('${walletEsc}', true)">$</button>
             <div>
-              <strong>${escapeHtml(currentUser.display_name || currentUser.username)}</strong>
-              <div class="meta">@${escapeHtml(currentUser.username)}${currentUser.country ? " • " + escapeHtml(currentUser.country) : ""}</div>
+              <strong>${escapeHtml(currentUser.display_name || currentUser.username)}${countryFlag(currentUser.country)}</strong>
+              <div class="meta">@${escapeHtml(currentUser.username)}</div>
             </div>
           </div>
-          <span class="badge ${trustClass(currentUser.trust_score)}">Trust ${Number(currentUser.trust_score ?? 50)} / 100</span>
+          <div class="row">
+            <span class="badge ${trustClass(currentUser.trust_score)}">Trust ${Number(currentUser.trust_score ?? 50)} / 100</span>
+            <button class="btn-secondary" onclick="toggleProfileEdit(document.getElementById('profile-edit').style.display === 'none')">Edit Profile</button>
+          </div>
         </div>
         <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:10px;">${badges}</div>
         <div class="stats-row">
@@ -791,13 +962,12 @@
           <span>Tier: <strong>${escapeHtml(currentUser.plan_tier || "free")}</strong></span>
         </div>
         <div class="post-body">${escapeHtml(currentUser.bio || "No bio yet.")}</div>
-        ${currentUser.wallet_address ? `<div class="wallet-box">Donation Wallet: ${escapeHtml(currentUser.wallet_address)}</div>` : ""}
+        ${currentUser.wallet_address ? `<button class="btn-secondary" onclick="copyWallet('${walletEsc}')">Copy Wallet: ${escapeHtml(currentUser.wallet_address.slice(0, 6) + "..." + currentUser.wallet_address.slice(-4))}</button>` : `<div class="meta">No donation wallet set. Click Edit Profile or $ to add one.</div>`}
       `;
 
       selectedAvatar = currentUser.avatar_id || "av_initials";
       selectedBg = currentUser.avatar_bg || "bg_purple";
       document.getElementById("prof-display-name").value = currentUser.display_name || "";
-      document.getElementById("prof-country").value = currentUser.country || "";
       document.getElementById("prof-bio").value = currentUser.bio || "";
       document.getElementById("prof-wallet").value = currentUser.wallet_address || "";
       buildProfileSelectors();
@@ -805,6 +975,9 @@
 
     async function saveProfile() {
       if (!currentUser) return;
+      const okAd = await watchRewardedAd();
+      if (!okAd) return setStatus("Watch the rewarded ad to save profile updates.");
+
       const displayName = document.getElementById("prof-display-name").value.trim();
       const country = document.getElementById("prof-country").value;
       const bio = document.getElementById("prof-bio").value.trim();
@@ -828,7 +1001,9 @@
       currentUser = data.user;
       localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
       updateAuthUI();
-      setStatus("Profile saved.");
+      toggleProfileEdit(false);
+      setStatus("Profile saved after rewarded ad.");
+      loadPosts();
     }
 
     async function setDemoTier(tier) {
