@@ -77,10 +77,30 @@ function decorateUser(row) {
 }
 
 function sanitizeLink(raw) {
-  const s = String(raw || "").trim();
-  if (!s) return null;
-  if (/^(https:\/\/|pi:\/\/)/i.test(s)) return s.slice(0, 500);
-  return null;
+  const s = String(raw || "").trim().slice(0, 500);
+  if (!s) return { url: null, valid: true };
+
+  // Only allow https:// or pi:// schemes
+  if (!/^(https:\/\/|pi:\/\/)/i.test(s)) return { url: null, valid: false };
+  if (/[\s\\]/.test(s)) return { url: null, valid: false };
+
+  let parsed;
+  try {
+    parsed = new URL(s.replace(/^pi:\/\//i, "https://"));
+  } catch {
+    return { url: null, valid: false };
+  }
+
+  // Block embedded credentials (e.g. https://fireside.pinet.com@evil.com)
+  if (parsed.username || parsed.password) return { url: null, valid: false };
+
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  const isPiNet = host === "pinet.com" || host.endsWith(".pinet.com");
+  if (!isPiNet) return { url: null, valid: false };
+
+  const scheme = /^pi:\/\//i.test(s) ? "pi://" : "https://";
+  const normalized = scheme + parsed.host + parsed.pathname + parsed.search + parsed.hash;
+  return { url: normalized.slice(0, 500), valid: true };
 }
 
 function isValidPiWallet(addr) {
@@ -806,7 +826,11 @@ app.post("/api/posts", async (req, res) => {
     }
 
     const id = `post_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const safeLink = sanitizeLink(linkUrl);
+    const linkCheck = sanitizeLink(linkUrl);
+    if (!linkCheck.valid) {
+      return res.status(400).json({ ok: false, error: "Only Pi Fireside Forum and .pinet.com links are allowed." });
+    }
+    const safeLink = linkCheck.url;
     await pool.query(
       `INSERT INTO posts (id, author_uid, parent_id, quote_of, body, link_url, created_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7)`,
@@ -834,7 +858,14 @@ app.patch("/api/posts/:id", async (req, res) => {
     if (existing.repost_of) return res.status(400).json({ ok: false, error: "Simple reposts cannot be edited." });
     if (!canModifyPost(existing.created_at)) return res.status(403).json({ ok: false, error: "Posts can only be edited within 1 hour of posting." });
 
-    const safeLink = linkUrl !== undefined ? sanitizeLink(linkUrl) : existing.link_url;
+    let safeLink = existing.link_url;
+    if (linkUrl !== undefined) {
+      const linkCheck = sanitizeLink(linkUrl);
+      if (!linkCheck.valid) {
+        return res.status(400).json({ ok: false, error: "Only Pi Fireside Forum and .pinet.com links are allowed." });
+      }
+      safeLink = linkCheck.url;
+    }
     const updated = await pool.query(
       `UPDATE posts SET body = $1, link_url = $2, updated_at = $3 WHERE id = $4 RETURNING *`,
       [cleanBody, safeLink, Date.now(), postId]
