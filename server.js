@@ -137,6 +137,8 @@ async function initDb() {
       id TEXT PRIMARY KEY,
       author_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
       parent_id TEXT,
+      repost_of TEXT,
+      quote_of TEXT,
       body TEXT NOT NULL,
       link_url TEXT,
       upvotes INT NOT NULL DEFAULT 0,
@@ -150,8 +152,12 @@ async function initDb() {
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS dislikes INT NOT NULL DEFAULT 0;
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS flags INT NOT NULL DEFAULT 0;
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS views INT NOT NULL DEFAULT 0;
+    ALTER TABLE posts ADD COLUMN IF NOT EXISTS repost_of TEXT;
+    ALTER TABLE posts ADD COLUMN IF NOT EXISTS quote_of TEXT;
     CREATE INDEX IF NOT EXISTS idx_posts_created_at ON posts (created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_posts_parent_id ON posts (parent_id);
+    CREATE INDEX IF NOT EXISTS idx_posts_repost_of ON posts (repost_of);
+    CREATE INDEX IF NOT EXISTS idx_posts_quote_of ON posts (quote_of);
 
     CREATE TABLE IF NOT EXISTS post_reactions (
       post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
@@ -354,6 +360,77 @@ app.patch("/api/profile", async (req, res) => {
   }
 });
 
+// Public profile lookup by @username
+app.get("/api/users/:username", async (req, res) => {
+  try {
+    const clean = String(req.params.username || "").replace(/^@/, "").trim();
+    const viewerUid = String(req.query.viewerUid || "");
+    const uRes = await pool.query(`SELECT * FROM users WHERE LOWER(username) = LOWER($1)`, [clean]);
+    if (!uRes.rows.length) return res.status(404).json({ ok: false, error: "User not found." });
+    const target = uRes.rows[0];
+
+    const counts = await pool.query(
+      `SELECT
+         (SELECT COUNT(*)::int FROM follows WHERE following_uid = $1) AS followers_count,
+         (SELECT COUNT(*)::int FROM follows WHERE follower_uid = $1) AS following_count,
+         (SELECT COUNT(*)::int FROM posts WHERE author_uid = $1 AND parent_id IS NULL) AS posts_count`,
+      [target.uid]
+    );
+
+    let isFollowing = false;
+    if (viewerUid && viewerUid !== target.uid) {
+      const fRes = await pool.query(
+        `SELECT 1 FROM follows WHERE follower_uid = $1 AND following_uid = $2`,
+        [viewerUid, target.uid]
+      );
+      isFollowing = fRes.rows.length > 0;
+    }
+
+    const pRes = await pool.query(
+      `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
+              u.plan_tier, u.trust_score, u.is_founder, u.wallet_address,
+              (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = p.id) AS comment_count,
+              (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = p.id) AS repost_count,
+              (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = p.id) AS quote_count
+       FROM posts p
+       JOIN users u ON u.uid = p.author_uid
+       WHERE p.author_uid = $1 AND p.parent_id IS NULL
+       ORDER BY p.created_at DESC
+       LIMIT 50`,
+      [target.uid]
+    );
+
+    return res.json({
+      ok: true,
+      user: { ...decorateUser(target), ...counts.rows[0], is_following: isFollowing },
+      posts: pRes.rows.map((r) => ({
+        ...r,
+        is_founder: isFounder(r),
+        is_unlimited: isUnlimitedUser(r),
+        trust_score: isFounder(r) ? 100 : r.trust_score
+      }))
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// Delete account permanently (cascades all user data)
+app.delete("/api/users/:uid", async (req, res) => {
+  try {
+    const targetUid = String(req.params.uid || "");
+    const requesterUid = String(req.body?.uid || req.query.uid || "");
+    if (!targetUid || targetUid !== requesterUid) {
+      return res.status(403).json({ ok: false, error: "You can only delete your own account." });
+    }
+    const del = await pool.query(`DELETE FROM users WHERE uid = $1 RETURNING uid`, [targetUid]);
+    if (!del.rows.length) return res.status(404).json({ ok: false, error: "User not found." });
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 app.post("/api/users/:targetUid/follow", async (req, res) => {
   try {
     const { followerUid } = req.body || {};
@@ -392,20 +469,34 @@ app.get("/api/posts", async (req, res) => {
     where += ` AND p.author_uid IN (SELECT following_uid FROM follows WHERE follower_uid = $1)`;
   }
 
-  const userReactionsSelect = uid
-    ? `, COALESCE(
-         (SELECT ARRAY_AGG(pr.kind) FROM post_reactions pr WHERE pr.post_id = p.id AND pr.uid = $${params.push(uid)}),
-         ARRAY[]::text[]
-       ) AS my_reactions`
-    : `, ARRAY[]::text[] AS my_reactions`;
+  let extraSelect = `, ARRAY[]::text[] AS my_reactions, FALSE AS my_reposted`;
+  if (uid) {
+    const idx = params.push(uid);
+    extraSelect = `,
+      COALESCE(
+        (SELECT ARRAY_AGG(pr.kind) FROM post_reactions pr WHERE pr.post_id = p.id AND pr.uid = $${idx}),
+        ARRAY[]::text[]
+      ) AS my_reactions,
+      EXISTS(
+        SELECT 1 FROM posts rp WHERE rp.repost_of = COALESCE(p.repost_of, p.id) AND rp.author_uid = $${idx}
+      ) AS my_reposted`;
+  }
 
   const result = await pool.query(
     `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
             u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at,
-            (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = p.id) AS comment_count
-            ${userReactionsSelect}
+            (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = p.id) AS comment_count,
+            (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = p.id) AS repost_count,
+            (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = p.id) AS quote_count,
+            op.id AS orig_id, op.body AS orig_body, op.link_url AS orig_link_url, op.created_at AS orig_created_at,
+            ou.username AS orig_username, ou.display_name AS orig_display_name, ou.country AS orig_country,
+            ou.avatar_id AS orig_avatar_id, ou.avatar_bg AS orig_avatar_bg, ou.trust_score AS orig_trust_score,
+            ou.is_founder AS orig_is_founder
+            ${extraSelect}
      FROM posts p
      JOIN users u ON u.uid = p.author_uid
+     LEFT JOIN posts op ON op.id = COALESCE(p.repost_of, p.quote_of)
+     LEFT JOIN users ou ON ou.uid = op.author_uid
      ${where}
      ORDER BY p.created_at DESC
      LIMIT 100`,
@@ -422,7 +513,7 @@ app.get("/api/posts", async (req, res) => {
 
 app.post("/api/posts", async (req, res) => {
   try {
-    const { uid, body, linkUrl, parentId } = req.body || {};
+    const { uid, body, linkUrl, parentId, quoteOf } = req.body || {};
     const cleanBody = String(body || "").trim().slice(0, 500);
     if (!cleanBody) return res.status(400).json({ ok: false, error: "Post cannot be empty." });
 
@@ -449,11 +540,44 @@ app.post("/api/posts", async (req, res) => {
     const id = `post_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const safeLink = sanitizeLink(linkUrl);
     await pool.query(
-      `INSERT INTO posts (id, author_uid, parent_id, body, link_url, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [id, uid, parentId || null, cleanBody, safeLink, Date.now()]
+      `INSERT INTO posts (id, author_uid, parent_id, quote_of, body, link_url, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [id, uid, parentId || null, quoteOf || null, cleanBody, safeLink, Date.now()]
     );
     return res.json({ ok: true, id });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// Toggle simple Repost (retweet without quote)
+app.post("/api/posts/:id/repost", async (req, res) => {
+  try {
+    const { uid } = req.body || {};
+    const targetId = req.params.id;
+    if (!uid) return res.status(400).json({ ok: false, error: "Sign in to repost." });
+
+    const origRes = await pool.query(`SELECT id, repost_of FROM posts WHERE id = $1`, [targetId]);
+    if (!origRes.rows.length) return res.status(404).json({ ok: false, error: "Post not found." });
+    const rootId = origRes.rows[0].repost_of || origRes.rows[0].id;
+
+    const existing = await pool.query(
+      `SELECT id FROM posts WHERE author_uid = $1 AND repost_of = $2 LIMIT 1`,
+      [uid, rootId]
+    );
+    let reposted = false;
+    if (existing.rows.length) {
+      await pool.query(`DELETE FROM posts WHERE id = $1`, [existing.rows[0].id]);
+    } else {
+      const id = `rp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      await pool.query(
+        `INSERT INTO posts (id, author_uid, repost_of, body, created_at) VALUES ($1, $2, $3, '', $4)`,
+        [id, uid, rootId, Date.now()]
+      );
+      reposted = true;
+    }
+    const cnt = await pool.query(`SELECT COUNT(*)::int AS cnt FROM posts WHERE repost_of = $1`, [rootId]);
+    return res.json({ ok: true, reposted, repostCount: cnt.rows[0].cnt });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
@@ -550,19 +674,24 @@ app.get("/api/predictions", async (req, res) => {
 
 app.post("/api/predictions", async (req, res) => {
   try {
-    const { uid, question, options, hoursOpen } = req.body || {};
+    const { uid, question, options, daysOpen, hoursOpen } = req.body || {};
     const cleanQ = String(question || "").trim().slice(0, 280);
     const cleanOpts = (Array.isArray(options) ? options : [])
-      .map((o) => String(o || "").trim().slice(0, 80))
+      .map((o) => String(o || "").trim().slice(0, 25))
       .filter(Boolean)
       .slice(0, 4);
 
     if (!cleanQ || cleanOpts.length < 2) {
-      return res.status(400).json({ ok: false, error: "Provide a question and at least 2 options." });
+      return res.status(400).json({ ok: false, error: "Provide a question and at least 2 options (max 25 chars each)." });
     }
 
+    const days = daysOpen != null ? Math.max(1, Math.min(7, Number(daysOpen))) : null;
+    const msOpen = days != null
+      ? days * 86400 * 1000
+      : Math.max(1, Math.min(168, Number(hoursOpen || 24))) * 3600 * 1000;
+
     const id = `pred_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const closesAt = Date.now() + Math.max(1, Math.min(720, Number(hoursOpen || 24))) * 3600 * 1000;
+    const closesAt = Date.now() + msOpen;
     await pool.query(
       `INSERT INTO predictions (id, author_uid, question, options, closes_at, created_at)
        VALUES ($1, $2, $3, $4::jsonb, $5, $6)`,

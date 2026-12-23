@@ -72,6 +72,9 @@
     }
     .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .user-head { display: flex; align-items: center; gap: 10px; }
+    .clickable-user { cursor: pointer; }
+    .clickable-user:hover strong { text-decoration: underline; }
+    .post-click-area { cursor: pointer; }
     .avatar-circle {
       width: 38px; height: 38px; border-radius: 999px;
       display: inline-flex; align-items: center; justify-content: center;
@@ -134,6 +137,8 @@
       border-radius: 10px; padding: 10px 12px; font-size: 14px; margin-top: 6px; margin-bottom: 10px;
     }
     textarea { min-height: 82px; resize: vertical; }
+    .opt-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    @media (max-width: 520px) { .opt-grid { grid-template-columns: 1fr; } }
     button.btn {
       background: var(--accent); color: #fff; border: none; border-radius: 10px;
       padding: 9px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
@@ -154,10 +159,19 @@
       background: transparent; color: #fca5a5; border: 1px solid #7f1d1d;
       border-radius: 10px; padding: 6px 10px; font-size: 12px; cursor: pointer;
     }
+    button.btn-danger-solid {
+      background: #991b1b; color: #fff; border: 1px solid #ef4444;
+      border-radius: 10px; padding: 9px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
     .link-chip {
       display: inline-block; margin-top: 8px; padding: 5px 10px; border-radius: 8px;
       background: #1e2230; border: 1px solid #353b4f; color: #c084fc;
       font-size: 12px; text-decoration: none; word-break: break-all;
+    }
+    .repost-tag { font-size: 12px; color: var(--muted); margin-bottom: 6px; font-weight: 600; }
+    .quote-card {
+      margin-top: 8px; padding: 10px 12px; border-radius: 12px;
+      background: #12151d; border: 1px solid var(--border);
     }
     .meta { font-size: 12px; color: var(--muted); }
     .post-body { margin: 8px 0; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
@@ -172,7 +186,11 @@
       border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a;
       padding: 8px 10px; border-radius: 10px; margin-bottom: 10px;
     }
-    .wallet-box { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #d8b4fe; margin-top: 8px; }
+    .danger-box {
+      font-size: 12px; background: rgba(239, 68, 68, 0.12);
+      border: 1px solid rgba(239, 68, 68, 0.45); color: #fecaca;
+      padding: 10px 12px; border-radius: 10px; margin-bottom: 10px;
+    }
     .stats-row { display: flex; gap: 14px; margin-top: 8px; font-size: 13px; color: var(--muted); }
     .stats-row strong { color: var(--text); }
     .comment-box {
@@ -180,6 +198,15 @@
     }
     .comment-item {
       padding: 8px; border-radius: 10px; background: #12151d; margin-bottom: 6px; font-size: 13px;
+    }
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.72);
+      display: none; align-items: center; justify-content: center; padding: 14px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      width: 100%; max-width: 540px; max-height: 86vh; overflow-y: auto;
+      background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 16px;
     }
   </style>
 </head>
@@ -237,10 +264,24 @@
     <!-- PREDICTIONS TAB -->
     <section id="tab-predictions" class="panel">
       <div class="card">
-        <div class="meta">Create a text-only prediction (locked once voted)</div>
-        <input id="pred-question" type="text" maxlength="280" placeholder="Question (e.g. Will Pi hit X milestone this month?)" />
-        <input id="pred-options" type="text" placeholder="Options separated by comma (e.g. Yes, No)" />
-        <input id="pred-hours" type="number" min="1" max="720" value="24" placeholder="Hours open (1-720)" />
+        <div class="meta">Create a text-only prediction (locked once voted · max 25 chars per option)</div>
+        <input id="pred-question" type="text" maxlength="280" placeholder="Question (max 280 chars, e.g. Will Pi hit X milestone?)" />
+        <div class="opt-grid">
+          <input id="pred-opt-1" type="text" maxlength="25" placeholder="Option 1 (required)" />
+          <input id="pred-opt-2" type="text" maxlength="25" placeholder="Option 2 (required)" />
+          <input id="pred-opt-3" type="text" maxlength="25" placeholder="Option 3 (optional)" />
+          <input id="pred-opt-4" type="text" maxlength="25" placeholder="Option 4 (optional)" />
+        </div>
+        <label class="meta">Duration (days)</label>
+        <select id="pred-days">
+          <option value="1">1 day</option>
+          <option value="2">2 days</option>
+          <option value="3" selected>3 days</option>
+          <option value="4">4 days</option>
+          <option value="5">5 days</option>
+          <option value="6">6 days</option>
+          <option value="7">7 days</option>
+        </select>
         <button class="btn" onclick="createPrediction()">Publish Prediction</button>
       </div>
       <div id="predictions-list"></div>
@@ -316,7 +357,58 @@
         <textarea id="fb-message" maxlength="500" placeholder="What should we improve before launch?"></textarea>
         <button class="btn-secondary" onclick="sendFeedback()">Send Feedback</button>
       </div>
+
+      <div class="card" id="delete-account-card" style="display:none;">
+        <div class="danger-box">
+          <strong>Danger Zone:</strong> Deleting your profile permanently deletes all of your posts, reposts, quotes, predictions, votes, DMs, follows, and account data. This cannot be undone.
+        </div>
+        <button class="btn-danger-solid" type="button" onclick="openDeleteModal()">Delete Account</button>
+      </div>
     </section>
+  </div>
+
+  <!-- User Profile Modal -->
+  <div id="user-modal" class="modal-backdrop" onclick="if(event.target===this)closeUserModal()">
+    <div class="modal-card">
+      <div class="row" style="margin-bottom:10px;">
+        <strong>Pioneer Profile</strong>
+        <button class="btn-secondary" onclick="closeUserModal()">Close</button>
+      </div>
+      <div id="user-modal-body"><div class="meta">Loading profile...</div></div>
+    </div>
+  </div>
+
+  <!-- Quote Post Modal -->
+  <div id="quote-modal" class="modal-backdrop" onclick="if(event.target===this)closeQuoteModal()">
+    <div class="modal-card">
+      <div class="row" style="margin-bottom:10px;">
+        <strong>Quote Post</strong>
+        <button class="btn-secondary" onclick="closeQuoteModal()">Cancel</button>
+      </div>
+      <textarea id="quote-body" maxlength="500" placeholder="Add your thoughts..."></textarea>
+      <div id="quote-preview" class="quote-card"></div>
+      <div class="row" style="margin-top:10px;">
+        <span class="meta">Max 500 chars</span>
+        <button class="btn" type="button" onclick="submitQuotePost()">Publish Quote</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete Account Warning Modal -->
+  <div id="delete-modal" class="modal-backdrop" onclick="if(event.target===this)closeDeleteModal()">
+    <div class="modal-card">
+      <div class="row" style="margin-bottom:10px;">
+        <strong>Delete Account?</strong>
+        <button class="btn-secondary" onclick="closeDeleteModal()">Cancel</button>
+      </div>
+      <div class="danger-box">
+        <strong>Warning:</strong> Deleting your profile will permanently delete <strong>all of your data</strong> — including posts, reposts, quotes, predictions, votes, DMs, followers, and trust history.
+      </div>
+      <div class="row">
+        <button class="btn-secondary" onclick="closeDeleteModal()">Keep Account</button>
+        <button id="confirm-delete-btn" class="btn-danger-solid" type="button" onclick="confirmDeleteAccount()">Yes, Delete Everything</button>
+      </div>
+    </div>
   </div>
 
   <script>
@@ -329,6 +421,8 @@
     let followedUids = new Set();
     let openCommentPosts = new Set();
     let savingProfile = false;
+    let pendingQuotePost = null;
+    let cachedPostsById = {};
 
     const AVATARS = [
       { id: "av_initials", icon: "AB" }, { id: "av_pi", icon: "π" },
@@ -365,43 +459,15 @@
     ];
 
     const COUNTRY_CODES = {
-      India: "in",
-      "United States": "us",
-      "United Kingdom": "gb",
-      Canada: "ca",
-      Australia: "au",
-      Philippines: "ph",
-      Nigeria: "ng",
-      "South Korea": "kr",
-      Vietnam: "vn",
-      Indonesia: "id",
-      Germany: "de",
-      France: "fr",
-      Spain: "es",
-      Italy: "it",
-      Brazil: "br",
-      Mexico: "mx",
-      Japan: "jp",
-      China: "cn",
-      Singapore: "sg",
-      Malaysia: "my",
-      UAE: "ae",
-      "Saudi Arabia": "sa",
-      Pakistan: "pk",
-      Bangladesh: "bd",
-      Nepal: "np",
-      "Sri Lanka": "lk",
-      "South Africa": "za",
-      Kenya: "ke",
-      Ghana: "gh",
-      Egypt: "eg",
-      Turkey: "tr",
-      Russia: "ru",
-      Ukraine: "ua",
-      Poland: "pl",
-      Netherlands: "nl",
-      Sweden: "se",
-      Argentina: "ar",
+      India: "in", "United States": "us", "United Kingdom": "gb", Canada: "ca",
+      Australia: "au", Philippines: "ph", Nigeria: "ng", "South Korea": "kr",
+      Vietnam: "vn", Indonesia: "id", Germany: "de", France: "fr",
+      Spain: "es", Italy: "it", Brazil: "br", Mexico: "mx", Japan: "jp",
+      China: "cn", Singapore: "sg", Malaysia: "my", UAE: "ae",
+      "Saudi Arabia": "sa", Pakistan: "pk", Bangladesh: "bd", Nepal: "np",
+      "Sri Lanka": "lk", "South Africa": "za", Kenya: "ke", Ghana: "gh",
+      Egypt: "eg", Turkey: "tr", Russia: "ru", Ukraine: "ua",
+      Poland: "pl", Netherlands: "nl", Sweden: "se", Argentina: "ar",
       Colombia: "co"
     };
 
@@ -416,16 +482,11 @@
       community: { label: "Community", cls: "",        tip: "Verified Talkexpress member" }
     };
 
-    function setStatus(msg) {
-      document.getElementById("status").textContent = msg || "";
-    }
+    function setStatus(msg) { document.getElementById("status").textContent = msg || ""; }
 
     function escapeHtml(str) {
       return String(str || "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     }
 
     function countryFlag(name) {
@@ -518,9 +579,7 @@
         try {
           const res = await window.Pi.Ads.showAd("rewarded");
           if (res === false) return false;
-          if (res && (res.result === "AD_REWARDED" || res.adWatched === true || res.rewarded === true)) {
-            return true;
-          }
+          if (res && (res.result === "AD_REWARDED" || res.adWatched === true || res.rewarded === true)) return true;
           return res?.result !== "AD_CLOSED" && res?.cancelled !== true;
         } catch (err) {
           if (appConfig.demoMode) return true;
@@ -528,9 +587,7 @@
           return false;
         }
       }
-      if (appConfig.demoMode) {
-        return confirm("Demo Mode: Simulate watching a short rewarded ad to save profile updates?");
-      }
+      if (appConfig.demoMode) return confirm("Demo Mode: Simulate watching a short rewarded ad to save profile updates?");
       setStatus("Open inside Pi Browser to watch a rewarded ad and save profile updates.");
       return false;
     }
@@ -602,12 +659,15 @@
 
     function updateAuthUI() {
       const btn = document.getElementById("auth-btn");
+      const delCard = document.getElementById("delete-account-card");
       if (currentUser) {
         btn.textContent = currentUser.display_name || ("@" + currentUser.username);
         document.getElementById("demo-login-card").style.display = "none";
+        if (delCard) delCard.style.display = "block";
       } else {
         btn.textContent = "Sign In";
         document.getElementById("profile-edit").style.display = "none";
+        if (delCard) delCard.style.display = "none";
       }
       renderProfile();
     }
@@ -652,6 +712,22 @@
       try { await loginWithToken("demo_" + name); } catch (err) { setStatus(err?.message || "Demo login failed"); }
     }
 
+    function renderEmbeddedOriginal(p) {
+      if (!p.orig_id) return "";
+      const origAuthor = p.orig_display_name || ("@" + (p.orig_username || "user"));
+      return `
+        <div class="quote-card" onclick="event.stopPropagation(); openUserProfile('${escapeHtml(p.orig_username || "")}')">
+          <div class="row">
+            <div>
+              <strong>${escapeHtml(origAuthor)}${countryFlag(p.orig_country)}</strong>
+              <span class="meta">@${escapeHtml(p.orig_username || "")} · ${timeAgo(p.orig_created_at)}</span>
+            </div>
+          </div>
+          <div class="post-body" style="margin-bottom:0;">${escapeHtml(p.orig_body || "")}</div>
+        </div>
+      `;
+    }
+
     async function loadPosts() {
       const list = document.getElementById("feed-list");
       try {
@@ -663,6 +739,9 @@
         const resp = await fetch("/api/posts" + qs);
         const data = await resp.json();
         const posts = data.posts || [];
+        cachedPostsById = {};
+        for (const p of posts) cachedPostsById[p.id] = p;
+
         if (!posts.length) {
           list.innerHTML = `<div class="card meta">${feedMode === "following" ? "Follow people to see their posts here." : "No posts yet. Be the first to post!"}</div>`;
           return;
@@ -674,22 +753,32 @@
           const hasFire = myReacts.includes("fire") ? "active-react" : "";
           const hasDislike = myReacts.includes("dislike") ? "active-react" : "";
           const hasFlag = myReacts.includes("flag") ? "active-react" : "";
+          const repostActive = p.my_reposted ? "active-react" : "";
 
           const walletBtn = p.wallet_address
-            ? `<button class="btn-dollar" title="Copy Pi wallet address" onclick="copyWallet('${escapeHtml(p.wallet_address)}')">$</button>` : "";
+            ? `<button class="btn-dollar" title="Copy Pi wallet address" onclick="event.stopPropagation(); copyWallet('${escapeHtml(p.wallet_address)}')">$</button>` : "";
           const linkHtml = p.link_url
-            ? `<a class="link-chip" href="${escapeHtml(p.link_url)}" target="_blank" rel="noopener noreferrer">↗ ${escapeHtml(p.link_url)}</a>` : "";
+            ? `<a class="link-chip" href="${escapeHtml(p.link_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">↗ ${escapeHtml(p.link_url)}</a>` : "";
           const isMe = currentUser && currentUser.uid === p.author_uid;
           const isFol = followedUids.has(p.author_uid);
           const followBtn = currentUser && !isMe
-            ? `<button class="btn-secondary ${isFol ? "following" : ""}" onclick="toggleFollow('${escapeHtml(p.author_uid)}')">${isFol ? "Following" : "Follow"}</button>` : "";
+            ? `<button class="btn-secondary ${isFol ? "following" : ""}" onclick="event.stopPropagation(); toggleFollow('${escapeHtml(p.author_uid)}')">${isFol ? "Following" : "Follow"}</button>` : "";
           const blockBtn = currentUser && !isMe
-            ? `<button class="btn-danger" onclick="blockUser('${escapeHtml(p.author_uid)}', '${escapeHtml(p.username)}')">Block</button>` : "";
+            ? `<button class="btn-danger" onclick="event.stopPropagation(); blockUser('${escapeHtml(p.author_uid)}', '${escapeHtml(p.username)}')">Block</button>` : "";
+
+          const isRepost = Boolean(p.repost_of);
+          const repostBanner = isRepost
+            ? `<div class="repost-tag">🔁 Reposted by @${escapeHtml(p.username)}</div>` : "";
+          const bodyHtml = isRepost
+            ? renderEmbeddedOriginal(p)
+            : `<div class="post-body">${escapeHtml(p.body)}</div>${p.quote_of ? renderEmbeddedOriginal(p) : ""}`;
+          const targetId = p.repost_of || p.id;
 
           return `
             <div class="card">
+              ${repostBanner}
               <div class="row">
-                <div class="user-head">
+                <div class="user-head clickable-user" onclick="openUserProfile('${escapeHtml(p.username)}')">
                   ${renderAvatarHtml(p)}
                   <div>
                     <div>
@@ -707,12 +796,16 @@
                   ${followBtn}
                 </div>
               </div>
-              <div class="post-body">${escapeHtml(p.body)}</div>
-              ${linkHtml}
-              <div class="meta" style="margin-top:4px;">${timeAgo(p.created_at)}</div>
+              <div class="post-click-area" onclick="openUserProfile('${escapeHtml(p.username)}')">
+                ${bodyHtml}
+                ${linkHtml}
+                <div class="meta" style="margin-top:4px;">${timeAgo(p.created_at)}</div>
+              </div>
               <div class="actions">
                 <button class="btn-secondary ${hasFire}" onclick="reactPost('${escapeHtml(p.id)}', 'fire')">🔥 ${Number(p.fires || 0)}</button>
                 <button class="btn-secondary" onclick="toggleComments('${escapeHtml(p.id)}')">💬 ${Number(p.comment_count || 0)}</button>
+                <button class="btn-secondary ${repostActive}" onclick="repostPost('${escapeHtml(targetId)}')">🔁 ${Number(p.repost_count || 0)}</button>
+                <button class="btn-secondary" onclick="openQuoteModal('${escapeHtml(targetId)}')">❞ ${Number(p.quote_count || 0)}</button>
                 <button class="btn-secondary ${hasDislike}" onclick="reactPost('${escapeHtml(p.id)}', 'dislike')">👎 ${Number(p.dislikes || 0)}</button>
                 <button class="btn-secondary ${hasFlag}" onclick="reactPost('${escapeHtml(p.id)}', 'flag')">🚩 ${Number(p.flags || 0)}</button>
                 <span class="badge">👁 ${Number(p.views || 0)}</span>
@@ -725,11 +818,153 @@
           `;
         }).join("");
 
-        for (const postId of openCommentPosts) {
-          renderComments(postId, false);
-        }
+        for (const postId of openCommentPosts) renderComments(postId, false);
       } catch {
         list.innerHTML = `<div class="card meta">Failed to load feed.</div>`;
+      }
+    }
+
+    async function repostPost(postId) {
+      if (!currentUser) return setStatus("Sign in to repost.");
+      const resp = await fetch(`/api/posts/${encodeURIComponent(postId)}/repost`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uid: currentUser.uid })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) return setStatus(data.error || "Repost failed.");
+      setStatus(data.reposted ? "Reposted to your feed." : "Removed repost.");
+      loadPosts();
+    }
+
+    function openQuoteModal(postId) {
+      if (!currentUser) return setStatus("Sign in to quote posts.");
+      const target = cachedPostsById[postId];
+      pendingQuotePost = target?.repost_of ? { id: target.repost_of, body: target.orig_body, username: target.orig_username } : target;
+      document.getElementById("quote-body").value = "";
+      const prev = document.getElementById("quote-preview");
+      if (pendingQuotePost) {
+        prev.innerHTML = `<strong>@${escapeHtml(pendingQuotePost.username || "")}</strong><div class="post-body" style="margin-bottom:0;">${escapeHtml(pendingQuotePost.body || "")}</div>`;
+      } else {
+        prev.innerHTML = `<span class="meta">Post #${escapeHtml(postId)}</span>`;
+      }
+      document.getElementById("quote-modal").classList.add("open");
+    }
+
+    function closeQuoteModal() {
+      pendingQuotePost = null;
+      document.getElementById("quote-modal").classList.remove("open");
+    }
+
+    async function submitQuotePost() {
+      if (!currentUser || !pendingQuotePost) return;
+      const body = document.getElementById("quote-body").value.trim();
+      if (!body) return setStatus("Quote text cannot be empty.");
+      const resp = await fetch("/api/posts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uid: currentUser.uid, body, quoteOf: pendingQuotePost.id })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) return setStatus(data.error || "Could not publish quote.");
+      closeQuoteModal();
+      setStatus("Quote post published.");
+      loadPosts();
+    }
+
+    async function openUserProfile(username) {
+      const clean = String(username || "").replace(/^@/, "").trim();
+      if (!clean) return;
+      const modal = document.getElementById("user-modal");
+      const body = document.getElementById("user-modal-body");
+      body.innerHTML = `<div class="meta">Loading @${escapeHtml(clean)}...</div>`;
+      modal.classList.add("open");
+
+      try {
+        const viewerParam = currentUser ? `?viewerUid=${encodeURIComponent(currentUser.uid)}` : "";
+        const resp = await fetch(`/api/users/${encodeURIComponent(clean)}${viewerParam}`);
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          body.innerHTML = `<div class="meta">${escapeHtml(data.error || "Profile not found.")}</div>`;
+          return;
+        }
+        const u = data.user;
+        const badges = getUserBadges(u).map(renderBadgeChip).join(" ");
+        const isMe = currentUser && currentUser.uid === u.uid;
+        const followBtn = currentUser && !isMe
+          ? `<button class="btn-secondary ${u.is_following ? "following" : ""}" onclick="toggleFollow('${escapeHtml(u.uid)}'); closeUserModal();">${u.is_following ? "Following" : "Follow"}</button>` : "";
+        const postsHtml = (data.posts || []).map((p) => `
+          <div class="comment-item">
+            <div class="meta">${timeAgo(p.created_at)} · 🔥 ${Number(p.fires || 0)} · 🔁 ${Number(p.repost_count || 0)}</div>
+            <div style="margin-top:4px;">${escapeHtml(p.body || "[Repost]")}</div>
+          </div>
+        `).join("") || `<div class="meta">No posts yet.</div>`;
+
+        body.innerHTML = `
+          <div class="row">
+            <div class="user-head">
+              ${renderAvatarHtml(u, "lg")}
+              <div>
+                <strong>${escapeHtml(u.display_name || u.username)}${countryFlag(u.country)}</strong>
+                <div class="meta">@${escapeHtml(u.username)}</div>
+              </div>
+            </div>
+            <div class="row">
+              <span class="badge ${trustClass(u.trust_score)}">Trust ${Number(u.trust_score ?? 50)}</span>
+              ${followBtn}
+            </div>
+          </div>
+          <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:10px;">${badges}</div>
+          <div class="stats-row">
+            <span><strong>${Number(u.posts_count || 0)}</strong> Posts</span>
+            <span><strong>${Number(u.followers_count || 0)}</strong> Followers</span>
+            <span><strong>${Number(u.following_count || 0)}</strong> Following</span>
+          </div>
+          <div class="post-body">${escapeHtml(u.bio || "No bio yet.")}</div>
+          <div class="actions" style="margin-bottom:12px;">
+            ${u.wallet_address ? `<button class="btn-secondary" onclick="copyWallet('${escapeHtml(u.wallet_address)}')">📋 Copy Wallet</button>` : ""}
+            <button class="btn-secondary" onclick="closeUserModal(); openDmWith('${escapeHtml(u.username)}')">DM</button>
+            <a class="btn-secondary" href="${talkchattProfileLink(u.username)}" target="_blank" rel="noopener noreferrer">Talkchatt ↗</a>
+          </div>
+          <div class="meta" style="margin-bottom:6px;">Recent Posts</div>
+          ${postsHtml}
+        `;
+      } catch {
+        body.innerHTML = `<div class="meta">Failed to load profile.</div>`;
+      }
+    }
+
+    function closeUserModal() { document.getElementById("user-modal").classList.remove("open"); }
+
+    function openDeleteModal() {
+      if (!currentUser) return;
+      document.getElementById("delete-modal").classList.add("open");
+    }
+
+    function closeDeleteModal() { document.getElementById("delete-modal").classList.remove("open"); }
+
+    async function confirmDeleteAccount() {
+      if (!currentUser) return;
+      const btn = document.getElementById("confirm-delete-btn");
+      if (btn) btn.disabled = true;
+      try {
+        const resp = await fetch(`/api/users/${encodeURIComponent(currentUser.uid)}`, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ uid: currentUser.uid })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) return setStatus(data.error || "Could not delete account.");
+        currentUser = null;
+        followedUids.clear();
+        localStorage.removeItem("talkexpress_user");
+        closeDeleteModal();
+        updateAuthUI();
+        setStatus("Your account and all associated data have been permanently deleted.");
+        loadPosts();
+        loadDms();
+      } finally {
+        if (btn) btn.disabled = false;
       }
     }
 
@@ -770,7 +1005,7 @@
       box.innerHTML = `
         ${comments.map((c) => `
           <div class="comment-item">
-            <strong>${escapeHtml(c.display_name || c.username)}${countryFlag(c.country)}</strong>
+            <strong class="clickable-user" onclick="openUserProfile('${escapeHtml(c.username)}')">${escapeHtml(c.display_name || c.username)}${countryFlag(c.country)}</strong>
             <span class="meta">@${escapeHtml(c.username)} · ${timeAgo(c.created_at)}</span>
             <div style="margin-top:4px;">${escapeHtml(c.body)}</div>
           </div>
@@ -793,12 +1028,8 @@
         body: JSON.stringify({ uid: currentUser.uid, parentId: postId, body })
       });
       const data = await resp.json().catch(() => ({}));
-      if (data.ok) {
-        input.value = "";
-        loadPosts();
-      } else {
-        setStatus(data.error || "Could not reply.");
-      }
+      if (data.ok) { input.value = ""; loadPosts(); }
+      else setStatus(data.error || "Could not reply.");
     }
 
     async function toggleFollow(targetUid) {
@@ -858,7 +1089,7 @@
           return `
             <div class="card">
               <div class="row">
-                <div><strong>@${escapeHtml(pr.username)}</strong> <span class="badge ${trustClass(pr.trust_score)}">Trust ${Number(pr.trust_score ?? 50)}</span></div>
+                <div><strong class="clickable-user" onclick="openUserProfile('${escapeHtml(pr.username)}')">@${escapeHtml(pr.username)}</strong> <span class="badge ${trustClass(pr.trust_score)}">Trust ${Number(pr.trust_score ?? 50)}</span></div>
                 <span class="badge">${closed ? "Closed" : "Open"}</span>
               </div>
               <div class="post-body"><strong>${escapeHtml(pr.question)}</strong></div>
@@ -879,18 +1110,23 @@
 
     async function createPrediction() {
       if (!currentUser) return setStatus("Please sign in first.");
-      const question = document.getElementById("pred-question").value.trim();
-      const options = document.getElementById("pred-options").value.split(",").map((s) => s.trim()).filter(Boolean);
-      const hoursOpen = Number(document.getElementById("pred-hours").value || 24);
+      const question = document.getElementById("pred-question").value.trim().slice(0, 280);
+      const options = [1, 2, 3, 4]
+        .map((n) => document.getElementById(`pred-opt-${n}`).value.trim().slice(0, 25))
+        .filter(Boolean);
+      const daysOpen = Math.max(1, Math.min(7, Number(document.getElementById("pred-days").value || 3)));
+      if (!question || options.length < 2) {
+        return setStatus("Enter a question and at least 2 answer options.");
+      }
       const resp = await fetch("/api/predictions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ uid: currentUser.uid, question, options, hoursOpen })
+        body: JSON.stringify({ uid: currentUser.uid, question, options, daysOpen })
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data.ok) return setStatus(data.error || "Could not create prediction.");
       document.getElementById("pred-question").value = "";
-      document.getElementById("pred-options").value = "";
+      for (const n of [1, 2, 3, 4]) document.getElementById(`pred-opt-${n}`).value = "";
       setStatus("Prediction published.");
       loadPredictions();
     }
@@ -935,7 +1171,7 @@
           return `
             <div class="card">
               <div class="row">
-                <div><strong>${incoming ? "From" : "To"} @${escapeHtml(peer)}</strong> <span class="badge">${escapeHtml(m.status)}</span></div>
+                <div><strong class="clickable-user" onclick="openUserProfile('${escapeHtml(peer)}')">${incoming ? "From" : "To"} @${escapeHtml(peer)}</strong> <span class="badge">${escapeHtml(m.status)}</span></div>
                 <a class="btn-secondary" href="${talkchattProfileLink(peer)}" target="_blank" rel="noopener noreferrer">Talkchatt ↗</a>
               </div>
               <div class="post-body">${escapeHtml(m.body)}</div>
@@ -1036,67 +1272,67 @@
     }
 
     async function saveProfile() {
-  if (!currentUser || savingProfile) return;
-  savingProfile = true;
-  const btn = document.getElementById("save-profile-btn");
-  const msgEl = document.getElementById("edit-save-msg");
-  if (btn) btn.disabled = true;
-  if (msgEl) msgEl.textContent = appConfig.demoMode ? "Saving (Demo Mode)..." : "Checking rewarded ad...";
+      if (!currentUser || savingProfile) return;
+      savingProfile = true;
+      const btn = document.getElementById("save-profile-btn");
+      const msgEl = document.getElementById("edit-save-msg");
+      if (btn) btn.disabled = true;
+      if (msgEl) msgEl.textContent = appConfig.demoMode ? "Saving (Demo Mode)..." : "Checking rewarded ad...";
 
-  try {
-    if (!appConfig.demoMode) {
-      setStatus("Checking rewarded ad...");
-      const okAd = await watchRewardedAd();
-      if (!okAd) {
-        const msg = "Save cancelled — rewarded ad was not completed.";
-        setStatus(msg);
-        if (msgEl) msgEl.textContent = msg;
-        return;
-      }
-    }
+      try {
+        if (!appConfig.demoMode) {
+          setStatus("Checking rewarded ad...");
+          const okAd = await watchRewardedAd();
+          if (!okAd) {
+            const msg = "Save cancelled — rewarded ad was not completed.";
+            setStatus(msg);
+            if (msgEl) msgEl.textContent = msg;
+            return;
+          }
+        }
 
-    const displayNameInput = document.getElementById("prof-display-name").value.trim();
-    const countryInput = document.getElementById("prof-country").value;
-    const bioInput = document.getElementById("prof-bio").value.trim();
-    const walletInput = document.getElementById("prof-wallet").value.trim();
+        const displayNameInput = document.getElementById("prof-display-name").value.trim();
+        const countryInput = document.getElementById("prof-country").value;
+        const bioInput = document.getElementById("prof-bio").value.trim();
+        const walletInput = document.getElementById("prof-wallet").value.trim();
 
         const payload = {
-      uid: currentUser.uid,
-      displayName: displayNameInput,
-      country: countryInput,
-      avatarId: selectedAvatar || currentUser.avatar_id || "av_initials",
-      avatarBg: selectedBg || currentUser.avatar_bg || "bg_purple",
-      bio: bioInput,
-      walletAddress: walletInput
-    };
+          uid: currentUser.uid,
+          displayName: displayNameInput,
+          country: countryInput,
+          avatarId: selectedAvatar || currentUser.avatar_id || "av_initials",
+          avatarBg: selectedBg || currentUser.avatar_bg || "bg_purple",
+          bio: bioInput,
+          walletAddress: walletInput
+        };
 
-    const resp = await fetch("/api/profile", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.ok) {
-      const errMsg = data.error || `Save failed (HTTP ${resp.status})`;
-      setStatus(errMsg);
-      if (msgEl) msgEl.textContent = errMsg;
-      return;
+        const resp = await fetch("/api/profile", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          const errMsg = data.error || `Save failed (HTTP ${resp.status})`;
+          setStatus(errMsg);
+          if (msgEl) msgEl.textContent = errMsg;
+          return;
+        }
+        currentUser = data.user;
+        localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
+        updateAuthUI();
+        toggleProfileEdit(false);
+        setStatus(appConfig.demoMode ? "Profile saved (Demo Mode — ad bypassed)." : "Profile saved.");
+        loadPosts();
+      } catch (err) {
+        const errMsg = "Network error while saving: " + (err?.message || "unknown");
+        setStatus(errMsg);
+        if (msgEl) msgEl.textContent = errMsg;
+      } finally {
+        savingProfile = false;
+        if (btn) btn.disabled = false;
+      }
     }
-    currentUser = data.user;
-    localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
-    updateAuthUI();
-    toggleProfileEdit(false);
-    setStatus(appConfig.demoMode ? "Profile saved (Demo Mode — ad bypassed)." : "Profile saved.");
-    loadPosts();
-  } catch (err) {
-    const errMsg = "Network error while saving: " + (err?.message || "unknown");
-    setStatus(errMsg);
-    if (msgEl) msgEl.textContent = errMsg;
-  } finally {
-    savingProfile = false;
-    if (btn) btn.disabled = false;
-  }
-}
 
     async function setDemoTier(tier) {
       if (!currentUser) return setStatus("Sign in first.");
