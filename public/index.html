@@ -447,6 +447,15 @@
       </div>
     </div>
   </div>
+<div id="post-sheet-modal" class="modal-backdrop" onclick="if(event.target===this)closePostSheet()">
+  <div class="modal-card" style="max-width:380px;">
+    <div class="row" style="margin-bottom:10px;">
+      <strong id="sheet-title">Options</strong>
+      <button class="btn-secondary" onclick="closePostSheet()">Close</button>
+    </div>
+    <div id="sheet-items" style="display:flex; flex-direction:column; gap:4px;"></div>
+  </div>
+</div>
 
   <script>
     const TALKCHATT_URL = "https://talkchatt3334.pinet.com";
@@ -611,13 +620,62 @@
       if (!e.target.closest(".menu-wrap")) closeAllPopovers();
     });
 
-    function togglePopover(id, ev) {
-      ev.stopPropagation();
-      const target = document.getElementById(id);
-      const wasOpen = target?.classList.contains("open");
-      closeAllPopovers();
-      if (target && !wasOpen) target.classList.add("open");
-    }
+    // Replace togglePopover, closeAllPopovers, and document click handler with a single Action Sheet modal
+let activeActionSheetPostId = null;
+
+function openPostMoreSheet(postId) {
+  const p = cachedPostsById[postId];
+  if (!p) return;
+  activeActionSheetPostId = postId;
+
+  const isMe = currentUser && currentUser.uid === p.author_uid;
+  const isRepost = Boolean(p.repost_of);
+  const targetId = p.repost_of || p.id;
+  const isFol = followedUids.has(p.author_uid);
+  const canMod = isMe && canModifyPostClient(p);
+
+  const items = [];
+  if (isMe && !isRepost) {
+    items.push(`<button class="menu-item" ${canMod ? "" : "disabled"} onclick="closePostSheet(); openEditPostModal('${escapeHtml(p.id)}')">✏️ Edit post${canMod ? "" : " (1h limit)"}</button>`);
+  }
+  if (isMe) {
+    items.push(`<button class="menu-item danger" ${canMod ? "" : "disabled"} onclick="closePostSheet(); deletePost('${escapeHtml(p.id)}')">🗑 Delete post${canMod ? "" : " (1h limit)"}</button>`);
+  }
+  items.push(`<button class="menu-item" onclick="closePostSheet(); copyPostLink('${escapeHtml(targetId)}')">🔗 Copy link</button>`);
+  items.push(`<button class="menu-item" onclick="closePostSheet(); openShareModal('${escapeHtml(targetId)}')">📤 Share outside Pi Browser</button>`);
+
+  if (currentUser && !isMe) {
+    items.push(`<button class="menu-item" onclick="closePostSheet(); toggleFollow('${escapeHtml(p.author_uid)}')">${isFol ? "✓ Unfollow @" + escapeHtml(p.username) : "+ Follow @" + escapeHtml(p.username)}</button>`);
+    items.push(`<button class="menu-item" onclick="closePostSheet(); muteUser('${escapeHtml(p.author_uid)}', '${escapeHtml(p.username)}')">🔇 Mute @${escapeHtml(p.username)}</button>`);
+    items.push(`<button class="menu-item danger" onclick="closePostSheet(); blockUser('${escapeHtml(p.author_uid)}', '${escapeHtml(p.username)}')">🚫 Block @${escapeHtml(p.username)}</button>`);
+  }
+  if (currentUser) {
+    items.push(`<button class="menu-item" onclick="closePostSheet(); reactPost('${escapeHtml(p.id)}', 'flag')">🚩 Report / Flag</button>`);
+  }
+
+  document.getElementById("sheet-title").textContent = "Post Options";
+  document.getElementById("sheet-items").innerHTML = items.join("");
+  document.getElementById("post-sheet-modal").classList.add("open");
+}
+
+function openRepostSheet(postId) {
+  const p = cachedPostsById[postId];
+  if (!p) return;
+  const targetId = p.repost_of || p.id;
+  const repostActive = Boolean(p.my_reposted);
+
+  document.getElementById("sheet-title").textContent = "Repost or Quote";
+  document.getElementById("sheet-items").innerHTML = `
+    <button class="menu-item" onclick="closePostSheet(); repostPost('${escapeHtml(targetId)}')">🔁 ${repostActive ? "Undo Repost (Neon)" : "Repost (Neon)"}</button>
+    <button class="menu-item" onclick="closePostSheet(); openQuoteModal('${escapeHtml(targetId)}')">❞ Quote Post <span>${Number(p.quote_count || 0)}</span></button>
+  `;
+  document.getElementById("post-sheet-modal").classList.add("open");
+}
+
+function closePostSheet() {
+  activeActionSheetPostId = null;
+  document.getElementById("post-sheet-modal").classList.remove("open");
+}
 
     function toggleProfileEdit(show) {
       const editCard = document.getElementById("profile-edit");
