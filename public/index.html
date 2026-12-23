@@ -58,7 +58,7 @@
       border-radius: 10px; padding: 10px 6px; font-size: 13px; font-weight: 600; cursor: pointer;
     }
     .tab-btn.active { background: var(--accent-soft); color: #fff; border-color: var(--accent); }
-    .pill-row { display: flex; gap: 6px; margin-bottom: 12px; }
+    .pill-row { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; align-items: center; }
     .pill {
       background: var(--card); color: var(--muted); border: 1px solid var(--border);
       border-radius: 999px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
@@ -117,10 +117,12 @@
     .badge.helper { border-color: #14b8a6; color: #99f6e4; }
     .badge.early { border-color: #a3e635; color: #d9f99d; }
     .badge.wallet-pill {
-      border-color: rgba(34, 197, 94, 0.45);
-      color: #86efac;
-      background: rgba(34, 197, 94, 0.12);
-      cursor: pointer;
+      border-color: rgba(34, 197, 94, 0.45); color: #86efac;
+      background: rgba(34, 197, 94, 0.12); cursor: pointer;
+    }
+    .badge.count-pill {
+      background: var(--accent-soft); border-color: var(--accent); color: #e9d5ff;
+      padding: 1px 7px; font-weight: 700;
     }
     .flag-svg {
       width: 18px; height: 13px; object-fit: cover; border-radius: 2px;
@@ -178,10 +180,17 @@
     .post-body { margin: 8px 0; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
     .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
     .opt-btn {
+      position: relative; overflow: hidden;
       width: 100%; text-align: left; background: #0f1117; color: var(--text);
       border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px;
       margin-top: 6px; cursor: pointer; display: flex; justify-content: space-between; font-size: 13px;
     }
+    .opt-btn.voted { border-color: var(--accent); }
+    .opt-bar {
+      position: absolute; inset: 0 auto 0 0;
+      background: rgba(168, 85, 247, 0.22); pointer-events: none;
+    }
+    .opt-label, .opt-meta { position: relative; z-index: 1; }
     .warn-box {
       font-size: 12px; background: rgba(245, 158, 11, 0.12);
       border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a;
@@ -192,7 +201,7 @@
       border: 1px solid rgba(239, 68, 68, 0.45); color: #fecaca;
       padding: 10px 12px; border-radius: 10px; margin-bottom: 10px;
     }
-    .stats-row { display: flex; gap: 14px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+    .stats-row { display: flex; gap: 14px; margin-top: 8px; font-size: 13px; color: var(--muted); flex-wrap: wrap; }
     .stats-row strong { color: var(--text); }
     .comment-box {
       display: none; margin-top: 10px; border-top: 1px solid var(--border); padding-top: 10px;
@@ -240,7 +249,7 @@
     <div class="tabs">
       <button class="tab-btn active" onclick="switchTab('feed', this)">Feed</button>
       <button class="tab-btn" onclick="switchTab('predictions', this)">Predictions</button>
-      <button class="tab-btn" onclick="switchTab('dms', this)">DMs</button>
+      <button class="tab-btn" onclick="switchTab('dms', this)">DMs <span id="tab-dm-badge" class="badge count-pill" style="display:none;">0</span></button>
       <button class="tab-btn" onclick="switchTab('profile', this)">Profile</button>
     </div>
 
@@ -255,6 +264,15 @@
           <button class="btn" onclick="createPost()">Post</button>
         </div>
       </div>
+
+      <div class="card" style="padding:10px 12px;">
+        <div class="row" style="gap:8px;">
+          <input id="search-input" type="search" placeholder="Search posts or @username..." style="flex:1; margin:0;" oninput="onSearchInput()" />
+          <button class="btn-secondary" id="search-clear-btn" style="display:none;" onclick="clearSearch()">Clear</button>
+        </div>
+      </div>
+
+      <div id="search-results" style="display:none;"></div>
 
       <div class="pill-row">
         <button class="pill active" id="feed-pill-all" onclick="setFeedMode('all')">All</button>
@@ -296,6 +314,10 @@
         <input id="dm-to" type="text" placeholder="Recipient @username" />
         <textarea id="dm-body" maxlength="500" placeholder="Write a short message..."></textarea>
         <button class="btn" onclick="sendDm()">Send Message</button>
+      </div>
+      <div class="pill-row">
+        <button class="pill active" id="dm-pill-threads" onclick="setDmFilter('threads')">Threads</button>
+        <button class="pill" id="dm-pill-requests" onclick="setDmFilter('requests')">Requests <span id="dm-req-count" class="badge count-pill" style="display:none;">0</span></button>
       </div>
       <div id="dms-list"></div>
     </section>
@@ -342,6 +364,14 @@
         </div>
       </div>
 
+      <div class="card" id="saved-posts-card" style="display:none;">
+        <div class="row" style="margin-bottom:8px;">
+          <strong>Saved Bookmarks</strong>
+          <button class="btn-secondary" onclick="loadBookmarks()">Refresh</button>
+        </div>
+        <div id="saved-posts-list"><div class="meta">No bookmarked posts yet.</div></div>
+      </div>
+
       <div class="card" id="demo-tier-card" style="display:none;">
         <div class="meta" style="margin-bottom:8px;">Demo Tier Switcher (test posting quotas without spending Pi)</div>
         <div class="row">
@@ -359,7 +389,7 @@
 
       <div class="card" id="delete-account-card" style="display:none;">
         <div class="danger-box">
-          <strong>Danger Zone:</strong> Deleting your profile permanently deletes all of your posts, reposts, quotes, predictions, votes, DMs, follows, and account data. This cannot be undone.
+          <strong>Danger Zone:</strong> Deleting your profile permanently deletes all of your posts, reposts, quotes, predictions, votes, DMs, follows, bookmarks, and account data. This cannot be undone.
         </div>
         <button class="btn-danger-solid" type="button" onclick="openDeleteModal()">Delete Account</button>
       </div>
@@ -441,7 +471,7 @@
         <button class="btn-secondary" onclick="closeDeleteModal()">Cancel</button>
       </div>
       <div class="danger-box">
-        <strong>Warning:</strong> Deleting your profile will permanently delete <strong>all of your data</strong> — including posts, reposts, quotes, predictions, votes, DMs, followers, and trust history.
+        <strong>Warning:</strong> Deleting your profile will permanently delete <strong>all of your data</strong> — including posts, reposts, quotes, predictions, votes, DMs, followers, bookmarks, and trust history.
       </div>
       <div class="row">
         <button class="btn-secondary" onclick="closeDeleteModal()">Keep Account</button>
@@ -456,15 +486,19 @@
     let appConfig = { demoMode: true, talkchattUrl: TALKCHATT_URL };
     let currentUser = null;
     let feedMode = "all";
+    let dmFilter = "threads";
+    let cachedDms = [];
     let selectedAvatar = "av_initials";
     let selectedBg = "bg_purple";
     let followedUids = new Set();
+    let bookmarkedPostIds = new Set();
     let mutedUids = new Set();
     let openCommentPosts = new Set();
     let savingProfile = false;
     let pendingQuotePost = null;
     let editingPostId = null;
     let cachedPostsById = {};
+    let searchTimer = null;
 
     const AVATARS = [
       { id: "av_initials", icon: "AB" }, { id: "av_pi", icon: "π" },
@@ -555,6 +589,18 @@
       return new Date(Number(ts)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
     }
 
+    function formatTimeLeft(closesAt) {
+      const remMs = Number(closesAt || 0) - Date.now();
+      if (remMs <= 0) return "Ended";
+      const totalMins = Math.floor(remMs / 60000);
+      const days = Math.floor(totalMins / (60 * 24));
+      const hours = Math.floor((totalMins % (60 * 24)) / 60);
+      const mins = totalMins % 60;
+      if (days >= 1) return hours > 0 ? `${days}d ${hours}h left` : `${days}d left`;
+      if (hours >= 1) return mins > 0 ? `${hours}h ${mins}m left` : `${hours}h left`;
+      return `${Math.max(1, mins)}m left`;
+    }
+
     function canModifyPostClient(post) {
       if (!post) return false;
       if (appConfig.demoMode) return true;
@@ -613,9 +659,16 @@
       const isRepost = Boolean(p.repost_of);
       const targetId = p.repost_of || p.id;
       const isFol = Boolean(p.author_is_following) || followedUids.has(p.author_uid);
+      const isSaved = Boolean(p.my_bookmarked) || bookmarkedPostIds.has(targetId);
       const canMod = isMe && canModifyPostClient(p);
 
       const items = [];
+      if (currentUser) {
+        items.push(`<button class="menu-item" onclick="closePostSheet(); toggleBookmark('${escapeHtml(targetId)}')">${isSaved ? "🔖 Remove bookmark" : "📑 Bookmark post"}</button>`);
+      }
+      if (currentUser && !isMe) {
+        items.push(`<button class="menu-item" onclick="closePostSheet(); openDmWith('${escapeHtml(p.username)}')">✉️ DM @${escapeHtml(p.username)}</button>`);
+      }
       if (isMe && !isRepost) {
         items.push(`<button class="menu-item" ${canMod ? "" : "disabled"} onclick="closePostSheet(); openEditPostModal('${escapeHtml(p.id)}')">✏️ Edit post${canMod ? "" : " (1h limit)"}</button>`);
       }
@@ -718,7 +771,7 @@
       if (name === "feed") loadPosts();
       if (name === "predictions") loadPredictions();
       if (name === "dms") loadDms();
-      if (name === "profile") renderProfile();
+      if (name === "profile") { renderProfile(); loadBookmarks(); }
     }
 
     function setFeedMode(mode) {
@@ -726,6 +779,72 @@
       document.getElementById("feed-pill-all").classList.toggle("active", mode === "all");
       document.getElementById("feed-pill-following").classList.toggle("active", mode === "following");
       loadPosts();
+    }
+
+    function onSearchInput() {
+      const q = document.getElementById("search-input").value.trim();
+      document.getElementById("search-clear-btn").style.display = q ? "inline-flex" : "none";
+      clearTimeout(searchTimer);
+      if (!q) {
+        document.getElementById("search-results").style.display = "none";
+        return;
+      }
+      searchTimer = setTimeout(() => runSearch(q), 220);
+    }
+
+    function clearSearch() {
+      document.getElementById("search-input").value = "";
+      document.getElementById("search-clear-btn").style.display = "none";
+      document.getElementById("search-results").style.display = "none";
+    }
+
+    async function runSearch(q) {
+      const box = document.getElementById("search-results");
+      box.style.display = "block";
+      box.innerHTML = `<div class="card meta">Searching for "${escapeHtml(q)}"...</div>`;
+      try {
+        const uidParam = currentUser ? `&uid=${encodeURIComponent(currentUser.uid)}` : "";
+        const resp = await fetch(`/api/search?q=${encodeURIComponent(q)}${uidParam}`);
+        const data = await resp.json();
+        const users = (data.users || []).filter((u) => !mutedUids.has(u.uid));
+        const posts = (data.posts || []).filter((p) => !mutedUids.has(p.author_uid));
+        for (const p of posts) cachedPostsById[p.id] = p;
+
+        const usersHtml = users.length
+          ? users.map((u) => `
+              <div class="comment-item row" style="cursor:pointer;" onclick="openUserProfile('${escapeHtml(u.username)}')">
+                <div class="user-head">
+                  ${renderAvatarHtml(u)}
+                  <div>
+                    <strong>${escapeHtml(u.display_name || u.username)}${countryFlag(u.country)}</strong>
+                    <div class="meta">@${escapeHtml(u.username)} · ${Number(u.followers_count || 0)} followers</div>
+                  </div>
+                </div>
+                <span class="badge ${trustClass(u.trust_score)}">Trust ${Number(u.trust_score ?? 50)}</span>
+              </div>
+            `).join("")
+          : `<div class="meta">No matching pioneers.</div>`;
+
+        const postsHtml = posts.length
+          ? posts.map((p) => `
+              <div class="comment-item" style="cursor:pointer;" onclick="openUserProfile('${escapeHtml(p.username)}')">
+                <strong>@${escapeHtml(p.username)}</strong> <span class="meta">· ${timeAgo(p.created_at)}</span>
+                <div style="margin-top:4px;">${escapeHtml(p.body || p.orig_body || "[Repost]")}</div>
+              </div>
+            `).join("")
+          : `<div class="meta">No matching posts.</div>`;
+
+        box.innerHTML = `
+          <div class="card">
+            <div class="meta" style="margin-bottom:6px;"><strong>Pioneers</strong> (${users.length})</div>
+            ${usersHtml}
+            <div class="meta" style="margin:12px 0 6px;"><strong>Posts</strong> (${posts.length})</div>
+            ${postsHtml}
+          </div>
+        `;
+      } catch {
+        box.innerHTML = `<div class="card meta">Search failed.</div>`;
+      }
     }
 
     async function initApp() {
@@ -751,20 +870,34 @@
       }
 
       await Promise.all([loadPosts(), loadPredictions()]);
+      if (currentUser) {
+        loadDms();
+        loadBookmarks();
+      }
       setStatus(currentUser ? `Signed in as @${currentUser.username}` : "Browsing as guest. Sign in to post, vote, or DM.");
+      setInterval(() => {
+        if (document.getElementById("tab-predictions").classList.contains("active")) {
+          loadPredictions();
+        }
+      }, 30000);
     }
 
     function updateAuthUI() {
       const btn = document.getElementById("auth-btn");
       const delCard = document.getElementById("delete-account-card");
+      const savedCard = document.getElementById("saved-posts-card");
       if (currentUser) {
         btn.textContent = currentUser.display_name || ("@" + currentUser.username);
         document.getElementById("demo-login-card").style.display = "none";
         if (delCard) delCard.style.display = "block";
+        if (savedCard) savedCard.style.display = "block";
       } else {
         btn.textContent = "Sign In";
         document.getElementById("profile-edit").style.display = "none";
         if (delCard) delCard.style.display = "none";
+        if (savedCard) savedCard.style.display = "none";
+        const badge = document.getElementById("tab-dm-badge");
+        if (badge) badge.style.display = "none";
       }
       renderProfile();
     }
@@ -783,6 +916,7 @@
       setStatus(`Signed in as @${currentUser.username}`);
       loadDms();
       loadPosts();
+      loadBookmarks();
     }
 
     async function signIn() {
@@ -825,6 +959,72 @@
       `;
     }
 
+    function renderPostCardHtml(p, { showBookmarkTag = false } = {}) {
+      const primaryBadge = getUserBadges(p)[0];
+      const displayName = p.display_name || ("@" + p.username);
+      const myReacts = Array.isArray(p.my_reactions) ? p.my_reactions : [];
+      const hasFire = myReacts.includes("fire") ? "active-react" : "";
+      const hasDislike = myReacts.includes("dislike") ? "active-react" : "";
+      const hasFlag = myReacts.includes("flag") ? "active-react" : "";
+      const repostActive = p.my_reposted ? "active-react" : "";
+      const targetId = p.repost_of || p.id;
+      const isSaved = Boolean(p.my_bookmarked) || bookmarkedPostIds.has(targetId);
+
+      const walletBtn = p.wallet_address
+        ? `<button class="btn-dollar" title="Copy Pi wallet address" onclick="event.stopPropagation(); copyWallet('${escapeHtml(p.wallet_address)}')">$</button>` : "";
+      const linkHtml = p.link_url
+        ? `<a class="link-chip" href="${escapeHtml(p.link_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">↗ ${escapeHtml(p.link_url)}</a>` : "";
+      const editedTag = p.updated_at ? ` · edited` : "";
+      const savedTag = (showBookmarkTag || isSaved) ? ` · 🔖 saved` : "";
+
+      const isRepost = Boolean(p.repost_of);
+      const repostBanner = isRepost
+        ? `<div class="repost-tag">🔁 Reposted by @${escapeHtml(p.username)}</div>` : "";
+      const bodyHtml = isRepost
+        ? renderEmbeddedOriginal(p)
+        : `<div class="post-body">${escapeHtml(p.body)}</div>${p.quote_of ? renderEmbeddedOriginal(p) : ""}`;
+
+      return `
+        <div class="card">
+          ${repostBanner}
+          <div class="row">
+            <div class="user-head clickable-user" onclick="openUserProfile('${escapeHtml(p.username)}')">
+              ${renderAvatarHtml(p)}
+              <div>
+                <div>
+                  <strong>${escapeHtml(displayName)}${countryFlag(p.country)}</strong>
+                  <span class="meta">@${escapeHtml(p.username)}</span>
+                </div>
+                <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:3px;">
+                  ${renderBadgeChip(primaryBadge)}
+                  <span class="badge ${trustClass(p.trust_score)}">Trust ${Number(p.trust_score ?? 50)}</span>
+                </div>
+              </div>
+            </div>
+            <div class="row">
+              ${walletBtn}
+              <button class="btn-secondary" title="More options" onclick="event.stopPropagation(); openPostMoreSheet('${escapeHtml(p.id)}')">•••</button>
+            </div>
+          </div>
+          <div class="post-click-area" onclick="openUserProfile('${escapeHtml(p.username)}')">
+            ${bodyHtml}
+            ${linkHtml}
+            <div class="meta" style="margin-top:4px;">${timeAgo(p.created_at)}${editedTag}${savedTag}</div>
+          </div>
+          <div class="actions">
+            <button class="btn-secondary ${hasFire}" onclick="reactPost('${escapeHtml(p.id)}', 'fire')">🔥 ${Number(p.fires || 0)}</button>
+            <button class="btn-secondary" onclick="toggleComments('${escapeHtml(p.id)}')">💬 ${Number(p.comment_count || 0)}</button>
+            <button class="btn-secondary ${repostActive}" onclick="event.stopPropagation(); openRepostSheet('${escapeHtml(p.id)}')">🔁 ${Number(p.repost_count || 0)}</button>
+            <button class="btn-secondary ${hasDislike}" onclick="reactPost('${escapeHtml(p.id)}', 'dislike')">👎 ${Number(p.dislikes || 0)}</button>
+            <button class="btn-secondary ${hasFlag}" onclick="reactPost('${escapeHtml(p.id)}', 'flag')">🚩 ${Number(p.flags || 0)}</button>
+            <span class="badge">👁 ${Number(p.views || 0)}</span>
+            <button class="btn-secondary" title="Share outside Pi Browser" onclick="openShareModal('${escapeHtml(targetId)}')">↗</button>
+          </div>
+          <div id="comments-${escapeHtml(p.id)}" class="comment-box"></div>
+        </div>
+      `;
+    }
+
     async function loadPosts() {
       const list = document.getElementById("feed-list");
       try {
@@ -838,83 +1038,65 @@
         const posts = (data.posts || []).filter((p) => !mutedUids.has(p.author_uid));
         cachedPostsById = {};
         followedUids = new Set();
+        bookmarkedPostIds = new Set();
         for (const p of posts) {
           cachedPostsById[p.id] = p;
           if (p.author_is_following) followedUids.add(p.author_uid);
+          if (p.my_bookmarked) bookmarkedPostIds.add(p.repost_of || p.id);
         }
 
         if (!posts.length) {
           list.innerHTML = `<div class="card meta">${feedMode === "following" ? "Follow people to see their posts here." : "No posts yet. Be the first to post!"}</div>`;
           return;
         }
-        list.innerHTML = posts.map((p) => {
-          const primaryBadge = getUserBadges(p)[0];
-          const displayName = p.display_name || ("@" + p.username);
-          const myReacts = Array.isArray(p.my_reactions) ? p.my_reactions : [];
-          const hasFire = myReacts.includes("fire") ? "active-react" : "";
-          const hasDislike = myReacts.includes("dislike") ? "active-react" : "";
-          const hasFlag = myReacts.includes("flag") ? "active-react" : "";
-          const repostActive = p.my_reposted ? "active-react" : "";
-
-          const walletBtn = p.wallet_address
-            ? `<button class="btn-dollar" title="Copy Pi wallet address" onclick="event.stopPropagation(); copyWallet('${escapeHtml(p.wallet_address)}')">$</button>` : "";
-          const linkHtml = p.link_url
-            ? `<a class="link-chip" href="${escapeHtml(p.link_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">↗ ${escapeHtml(p.link_url)}</a>` : "";
-          const editedTag = p.updated_at ? ` · edited` : "";
-
-          const isRepost = Boolean(p.repost_of);
-          const repostBanner = isRepost
-            ? `<div class="repost-tag">🔁 Reposted by @${escapeHtml(p.username)}</div>` : "";
-          const bodyHtml = isRepost
-            ? renderEmbeddedOriginal(p)
-            : `<div class="post-body">${escapeHtml(p.body)}</div>${p.quote_of ? renderEmbeddedOriginal(p) : ""}`;
-          const targetId = p.repost_of || p.id;
-
-          return `
-            <div class="card">
-              ${repostBanner}
-              <div class="row">
-                <div class="user-head clickable-user" onclick="openUserProfile('${escapeHtml(p.username)}')">
-                  ${renderAvatarHtml(p)}
-                  <div>
-                    <div>
-                      <strong>${escapeHtml(displayName)}${countryFlag(p.country)}</strong>
-                      <span class="meta">@${escapeHtml(p.username)}</span>
-                    </div>
-                    <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:3px;">
-                      ${renderBadgeChip(primaryBadge)}
-                      <span class="badge ${trustClass(p.trust_score)}">Trust ${Number(p.trust_score ?? 50)}</span>
-                    </div>
-                  </div>
-                </div>
-                <div class="row">
-                  ${walletBtn}
-                  <button class="btn-secondary" title="More options" onclick="event.stopPropagation(); openPostMoreSheet('${escapeHtml(p.id)}')">•••</button>
-                </div>
-              </div>
-              <div class="post-click-area" onclick="openUserProfile('${escapeHtml(p.username)}')">
-                ${bodyHtml}
-                ${linkHtml}
-                <div class="meta" style="margin-top:4px;">${timeAgo(p.created_at)}${editedTag}</div>
-              </div>
-              <div class="actions">
-                <button class="btn-secondary ${hasFire}" onclick="reactPost('${escapeHtml(p.id)}', 'fire')">🔥 ${Number(p.fires || 0)}</button>
-                <button class="btn-secondary" onclick="toggleComments('${escapeHtml(p.id)}')">💬 ${Number(p.comment_count || 0)}</button>
-                <button class="btn-secondary ${repostActive}" onclick="event.stopPropagation(); openRepostSheet('${escapeHtml(p.id)}')">🔁 ${Number(p.repost_count || 0)}</button>
-                <button class="btn-secondary ${hasDislike}" onclick="reactPost('${escapeHtml(p.id)}', 'dislike')">👎 ${Number(p.dislikes || 0)}</button>
-                <button class="btn-secondary ${hasFlag}" onclick="reactPost('${escapeHtml(p.id)}', 'flag')">🚩 ${Number(p.flags || 0)}</button>
-                <span class="badge">👁 ${Number(p.views || 0)}</span>
-                <button class="btn-secondary" onclick="openDmWith('${escapeHtml(p.username)}')">DM</button>
-                <button class="btn-secondary" title="Share outside Pi Browser" onclick="openShareModal('${escapeHtml(targetId)}')">↗</button>
-              </div>
-              <div id="comments-${escapeHtml(p.id)}" class="comment-box"></div>
-            </div>
-          `;
-        }).join("");
+        list.innerHTML = posts.map((p) => renderPostCardHtml(p)).join("");
 
         for (const postId of openCommentPosts) renderComments(postId, false);
       } catch {
         list.innerHTML = `<div class="card meta">Failed to load feed.</div>`;
+      }
+    }
+
+    async function toggleBookmark(postId) {
+      if (!currentUser) return setStatus("Sign in to bookmark posts.");
+      const wasSaved = bookmarkedPostIds.has(postId);
+      if (wasSaved) bookmarkedPostIds.delete(postId);
+      else bookmarkedPostIds.add(postId);
+
+      const resp = await fetch(`/api/posts/${encodeURIComponent(postId)}/bookmark`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uid: currentUser.uid })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        if (wasSaved) bookmarkedPostIds.add(postId);
+        else bookmarkedPostIds.delete(postId);
+        return setStatus(data.error || "Bookmark failed.");
+      }
+      currentUser.bookmarks_count = data.bookmarksCount;
+      localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
+      setStatus(data.bookmarked ? "Saved to bookmarks." : "Removed bookmark.");
+      loadPosts();
+      loadBookmarks();
+      renderProfile();
+    }
+
+    async function loadBookmarks() {
+      const box = document.getElementById("saved-posts-list");
+      if (!box || !currentUser) return;
+      try {
+        const resp = await fetch(`/api/bookmarks/${encodeURIComponent(currentUser.uid)}`);
+        const data = await resp.json();
+        const posts = data.posts || [];
+        for (const p of posts) cachedPostsById[p.id] = p;
+        if (!posts.length) {
+          box.innerHTML = `<div class="meta">No bookmarked posts yet. Tap ••• on any post to bookmark it.</div>`;
+          return;
+        }
+        box.innerHTML = posts.map((p) => renderPostCardHtml(p, { showBookmarkTag: true })).join("");
+      } catch {
+        box.innerHTML = `<div class="meta">Failed to load bookmarks.</div>`;
       }
     }
 
@@ -1103,8 +1285,9 @@
         const u = data.user;
         const badges = getUserBadges(u).map(renderBadgeChip).join(" ");
         const isMe = currentUser && currentUser.uid === u.uid;
+        const isFollowingNow = followedUids.has(u.uid) || Boolean(u.is_following);
         const followBtn = currentUser && !isMe
-          ? `<button class="btn-secondary ${u.is_following ? "following" : ""}" onclick="toggleFollow('${escapeHtml(u.uid)}'); closeUserModal();">${u.is_following ? "Following" : "Follow"}</button>` : "";
+          ? `<button class="btn-secondary ${isFollowingNow ? "following" : ""}" onclick="toggleFollow('${escapeHtml(u.uid)}'); closeUserModal();">${isFollowingNow ? "Following" : "Follow"}</button>` : "";
         const postsHtml = (data.posts || []).map((p) => `
           <div class="comment-item">
             <div class="meta">${timeAgo(p.created_at)} · 🔥 ${Number(p.fires || 0)} · 🔁 ${Number(p.repost_count || 0)}</div>
@@ -1168,6 +1351,7 @@
         if (!resp.ok || !data.ok) return setStatus(data.error || "Could not delete account.");
         currentUser = null;
         followedUids.clear();
+        bookmarkedPostIds.clear();
         mutedUids.clear();
         localStorage.removeItem("talkexpress_user");
         closeDeleteModal();
@@ -1246,15 +1430,46 @@
 
     async function toggleFollow(targetUid) {
       if (!currentUser) return setStatus("Sign in to follow users.");
+      const prevFollowing = followedUids.has(targetUid);
+      const prevCount = Number(currentUser.following_count || 0);
+
+      // Optimistic update so Profile reflects immediately
+      if (prevFollowing) {
+        followedUids.delete(targetUid);
+        currentUser.following_count = Math.max(0, prevCount - 1);
+      } else {
+        followedUids.add(targetUid);
+        currentUser.following_count = prevCount + 1;
+      }
+      for (const k of Object.keys(cachedPostsById)) {
+        if (cachedPostsById[k].author_uid === targetUid) {
+          cachedPostsById[k].author_is_following = !prevFollowing;
+        }
+      }
+      localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
+      renderProfile();
+
       const resp = await fetch(`/api/users/${encodeURIComponent(targetUid)}/follow`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ followerUid: currentUser.uid })
       });
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.ok) return setStatus(data.error || "Follow failed.");
+      if (!resp.ok || !data.ok) {
+        if (prevFollowing) followedUids.add(targetUid);
+        else followedUids.delete(targetUid);
+        currentUser.following_count = prevCount;
+        localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
+        renderProfile();
+        return setStatus(data.error || "Follow failed.");
+      }
       if (data.following) followedUids.add(targetUid);
       else followedUids.delete(targetUid);
+      if (typeof data.followingCount === "number") {
+        currentUser.following_count = data.followingCount;
+        localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
+      }
+      renderProfile();
       loadPosts();
     }
 
@@ -1281,10 +1496,12 @@
     async function loadPredictions() {
       const list = document.getElementById("predictions-list");
       try {
-        const resp = await fetch("/api/predictions");
+        const uidParam = currentUser ? `?uid=${encodeURIComponent(currentUser.uid)}` : "";
+        const resp = await fetch("/api/predictions" + uidParam);
         const data = await resp.json();
         const preds = data.predictions || [];
         const voteRows = data.votes || [];
+        const myVotes = data.myVotes || {};
         const counts = {};
         for (const v of voteRows) {
           counts[v.prediction_id] = counts[v.prediction_id] || {};
@@ -1297,21 +1514,31 @@
         list.innerHTML = preds.map((pr) => {
           const opts = Array.isArray(pr.options) ? pr.options : [];
           const pCounts = counts[pr.id] || {};
+          const totalVotes = opts.reduce((acc, _, i) => acc + Number(pCounts[i] || 0), 0);
+          const myVote = myVotes[pr.id];
           const closed = pr.status !== "open" || Date.now() > Number(pr.closes_at);
+          const timeLeftText = closed ? "Ended" : formatTimeLeft(pr.closes_at);
+
           return `
             <div class="card">
               <div class="row">
                 <div><strong class="clickable-user" onclick="openUserProfile('${escapeHtml(pr.username)}')">@${escapeHtml(pr.username)}</strong> <span class="badge ${trustClass(pr.trust_score)}">Trust ${Number(pr.trust_score ?? 50)}</span></div>
-                <span class="badge">${closed ? "Closed" : "Open"}</span>
+                <span class="badge">${escapeHtml(timeLeftText)}</span>
               </div>
               <div class="post-body"><strong>${escapeHtml(pr.question)}</strong></div>
-              ${opts.map((opt, idx) => `
-                <button class="opt-btn" ${closed ? "disabled" : ""} onclick="votePrediction('${escapeHtml(pr.id)}', ${idx})">
-                  <span>${escapeHtml(opt)}</span>
-                  <span class="meta">${Number(pCounts[idx] || 0)} votes</span>
-                </button>
-              `).join("")}
-              <div class="meta" style="margin-top:8px;">Closes: ${timeAgo(pr.closes_at)}</div>
+              ${opts.map((opt, idx) => {
+                const vCount = Number(pCounts[idx] || 0);
+                const pct = totalVotes > 0 ? Math.round((vCount / totalVotes) * 100) : 0;
+                const isVoted = myVote === idx;
+                return `
+                  <button class="opt-btn ${isVoted ? "voted" : ""}" ${closed || myVote !== undefined ? "disabled" : ""} onclick="votePrediction('${escapeHtml(pr.id)}', ${idx})">
+                    <span class="opt-bar" style="width:${pct}%"></span>
+                    <span class="opt-label">${escapeHtml(opt)} ${isVoted ? "✓" : ""}</span>
+                    <span class="opt-meta meta">${pct}% · ${vCount} votes</span>
+                  </button>
+                `;
+              }).join("")}
+              <div class="meta" style="margin-top:8px;">${totalVotes} total votes · ${escapeHtml(timeLeftText)}</div>
             </div>
           `;
         }).join("");
@@ -1361,41 +1588,114 @@
       switchTab("dms", document.querySelectorAll(".tab-btn")[2]);
     }
 
-    async function loadDms() {
+    function setDmFilter(mode) {
+      dmFilter = mode;
+      document.getElementById("dm-pill-threads").classList.toggle("active", mode === "threads");
+      document.getElementById("dm-pill-requests").classList.toggle("active", mode === "requests");
+      renderDmsList();
+    }
+
+    function updateDmBadges() {
+      if (!currentUser) return;
+      const reqCount = cachedDms.filter((m) => m.recipient_uid === currentUser.uid && m.status === "request").length;
+      const tabBadge = document.getElementById("tab-dm-badge");
+      const reqBadge = document.getElementById("dm-req-count");
+      const profBadge = document.getElementById("profile-dm-req-badge");
+      if (tabBadge) {
+        tabBadge.textContent = String(reqCount);
+        tabBadge.style.display = reqCount > 0 ? "inline-flex" : "none";
+      }
+      if (reqBadge) {
+        reqBadge.textContent = String(reqCount);
+        reqBadge.style.display = reqCount > 0 ? "inline-flex" : "none";
+      }
+      if (profBadge) {
+        profBadge.textContent = String(reqCount);
+        profBadge.style.display = reqCount > 0 ? "inline-flex" : "none";
+      }
+    }
+
+    function renderDmsList() {
       const list = document.getElementById("dms-list");
       if (!currentUser) {
         list.innerHTML = `<div class="card meta">Sign in to view your DMs and requests.</div>`;
         return;
       }
+      if (!cachedDms.length) {
+        list.innerHTML = `<div class="card meta">No direct messages yet.</div>`;
+        return;
+      }
+
+      if (dmFilter === "requests") {
+        const reqs = cachedDms.filter((m) => m.recipient_uid === currentUser.uid && m.status === "request");
+        if (!reqs.length) {
+          list.innerHTML = `<div class="card meta">No pending DM requests.</div>`;
+          return;
+        }
+        list.innerHTML = reqs.map((m) => `
+          <div class="card">
+            <div class="row">
+              <strong class="clickable-user" onclick="openUserProfile('${escapeHtml(m.sender_username)}')">From @${escapeHtml(m.sender_username)}</strong>
+              <span class="badge">request</span>
+            </div>
+            <div class="post-body">${escapeHtml(m.body)}</div>
+            <div class="meta">${timeAgo(m.created_at)}</div>
+            <div class="actions">
+              <button class="btn" onclick="acceptDm('${escapeHtml(m.id)}')">Accept Request</button>
+              <button class="btn-secondary" onclick="openDmWith('${escapeHtml(m.sender_username)}')">Reply</button>
+            </div>
+          </div>
+        `).join("");
+        return;
+      }
+
+      const threads = new Map();
+      for (const m of cachedDms) {
+        const incoming = m.recipient_uid === currentUser.uid;
+        const peer = incoming ? m.sender_username : m.recipient_username;
+        const key = peer.toLowerCase();
+        if (!threads.has(key)) threads.set(key, { peer, messages: [], hasRequest: false });
+        const t = threads.get(key);
+        t.messages.push(m);
+        if (incoming && m.status === "request") t.hasRequest = true;
+      }
+
+      list.innerHTML = Array.from(threads.values()).map((t) => {
+        const latest = t.messages[0];
+        return `
+          <div class="card">
+            <div class="row">
+              <strong class="clickable-user" onclick="openUserProfile('${escapeHtml(t.peer)}')">@${escapeHtml(t.peer)}</strong>
+              <span class="badge">${t.hasRequest ? "request" : escapeHtml(latest.status)}</span>
+            </div>
+            ${t.messages.slice(0, 4).reverse().map((m) => `
+              <div class="comment-item" style="margin-top:6px;">
+                <span class="meta">${m.sender_uid === currentUser.uid ? "You" : "@" + escapeHtml(t.peer)} · ${timeAgo(m.created_at)}</span>
+                <div style="margin-top:2px;">${escapeHtml(m.body)}</div>
+              </div>
+            `).join("")}
+            <div class="actions">
+              ${t.hasRequest ? `<button class="btn" onclick="acceptDm('${escapeHtml(latest.id)}')">Accept Request</button>` : ""}
+              <button class="btn-secondary" onclick="openDmWith('${escapeHtml(t.peer)}')">Message @${escapeHtml(t.peer)}</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function loadDms() {
+      if (!currentUser) {
+        renderDmsList();
+        return;
+      }
       try {
         const resp = await fetch(`/api/dms/${encodeURIComponent(currentUser.uid)}`);
         const data = await resp.json();
-        const dms = data.dms || [];
-        if (!dms.length) {
-          list.innerHTML = `<div class="card meta">No direct messages yet.</div>`;
-          return;
-        }
-        list.innerHTML = dms.map((m) => {
-          const incoming = m.recipient_uid === currentUser.uid;
-          const peer = incoming ? m.sender_username : m.recipient_username;
-          const acceptBtn = incoming && m.status === "request"
-            ? `<button class="btn" onclick="acceptDm('${escapeHtml(m.id)}')">Accept Request</button>` : "";
-          return `
-            <div class="card">
-              <div class="row">
-                <div><strong class="clickable-user" onclick="openUserProfile('${escapeHtml(peer)}')">${incoming ? "From" : "To"} @${escapeHtml(peer)}</strong> <span class="badge">${escapeHtml(m.status)}</span></div>
-              </div>
-              <div class="post-body">${escapeHtml(m.body)}</div>
-              <div class="meta">${timeAgo(m.created_at)}</div>
-              <div class="actions">
-                ${acceptBtn}
-                <button class="btn-secondary" onclick="openDmWith('${escapeHtml(peer)}')">Reply</button>
-              </div>
-            </div>
-          `;
-        }).join("");
+        cachedDms = data.dms || [];
+        updateDmBadges();
+        renderDmsList();
       } catch {
-        list.innerHTML = `<div class="card meta">Failed to load DMs.</div>`;
+        document.getElementById("dms-list").innerHTML = `<div class="card meta">Failed to load DMs.</div>`;
       }
     }
 
@@ -1452,6 +1752,7 @@
         ? `${walletAddr.slice(0, 6)}...${walletAddr.slice(-4)}`
         : "Add Wallet";
       const walletCapsule = `<button type="button" class="badge wallet-pill" title="${walletAddr ? "Copy Pi donation wallet" : "Edit profile to add Pi donation wallet"}" onclick="${walletAddr ? `copyWallet('${walletEsc}')` : "toggleProfileEdit(true)"}">📋 ${escapeHtml(walletShort)}</button>`;
+      const reqCount = cachedDms.filter((m) => m.recipient_uid === currentUser.uid && m.status === "request").length;
 
       box.innerHTML = `
         <div class="row">
@@ -1464,6 +1765,7 @@
           </div>
           <div class="row">
             <span class="badge ${trustClass(currentUser.trust_score)}">Trust ${Number(currentUser.trust_score ?? 50)} / 100</span>
+            <button class="btn-secondary" onclick="switchTab('dms', document.querySelectorAll('.tab-btn')[2])">✉️ DMs <span id="profile-dm-req-badge" class="badge count-pill" style="display:${reqCount > 0 ? "inline-flex" : "none"};">${reqCount}</span></button>
             <button class="btn-secondary" onclick="toggleProfileEdit(document.getElementById('profile-edit').style.display === 'none')">Edit Profile</button>
           </div>
         </div>
@@ -1471,6 +1773,7 @@
         <div class="stats-row">
           <span><strong>${Number(currentUser.followers_count || 0)}</strong> Followers</span>
           <span><strong>${Number(currentUser.following_count || 0)}</strong> Following</span>
+          <span><strong>${Number(currentUser.bookmarks_count ?? bookmarkedPostIds.size)}</strong> Saved</span>
           <span>Tier: <strong>${escapeHtml(currentUser.plan_tier || "free")}</strong></span>
         </div>
         <div class="post-body">${escapeHtml(currentUser.bio || "No bio yet.")}</div>

@@ -176,6 +176,14 @@ async function initDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_post_reactions_post ON post_reactions (post_id);
 
+    CREATE TABLE IF NOT EXISTS bookmarks (
+      uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+      post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      created_at BIGINT NOT NULL,
+      PRIMARY KEY (uid, post_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_bookmarks_uid_created ON bookmarks (uid, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS predictions (
       id TEXT PRIMARY KEY,
       author_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
@@ -291,7 +299,8 @@ app.post("/api/auth/login", async (req, res) => {
     const counts = await pool.query(
       `SELECT
          (SELECT COUNT(*)::int FROM follows WHERE following_uid = $1) AS followers_count,
-         (SELECT COUNT(*)::int FROM follows WHERE follower_uid = $1) AS following_count`,
+         (SELECT COUNT(*)::int FROM follows WHERE follower_uid = $1) AS following_count,
+         (SELECT COUNT(*)::int FROM bookmarks WHERE uid = $1) AS bookmarks_count`,
       [me.uid]
     );
     return res.json({
@@ -315,7 +324,14 @@ app.post("/api/demo/set-tier", async (req, res) => {
     [tier, expiresAt, uid]
   );
   if (!result.rows.length) return res.status(404).json({ ok: false, error: "User not found" });
-  return res.json({ ok: true, user: decorateUser(result.rows[0]) });
+  const counts = await pool.query(
+    `SELECT
+       (SELECT COUNT(*)::int FROM follows WHERE following_uid = $1) AS followers_count,
+       (SELECT COUNT(*)::int FROM follows WHERE follower_uid = $1) AS following_count,
+       (SELECT COUNT(*)::int FROM bookmarks WHERE uid = $1) AS bookmarks_count`,
+    [uid]
+  );
+  return res.json({ ok: true, user: { ...decorateUser(result.rows[0]), ...counts.rows[0] } });
 });
 
 app.patch("/api/profile", async (req, res) => {
@@ -359,7 +375,8 @@ app.patch("/api/profile", async (req, res) => {
     const counts = await pool.query(
       `SELECT
          (SELECT COUNT(*)::int FROM follows WHERE following_uid = $1) AS followers_count,
-         (SELECT COUNT(*)::int FROM follows WHERE follower_uid = $1) AS following_count`,
+         (SELECT COUNT(*)::int FROM follows WHERE follower_uid = $1) AS following_count,
+         (SELECT COUNT(*)::int FROM bookmarks WHERE uid = $1) AS bookmarks_count`,
       [uid]
     );
     return res.json({ ok: true, user: { ...decorateUser(result.rows[0]), ...counts.rows[0] } });
@@ -458,8 +475,166 @@ app.post("/api/users/:targetUid/follow", async (req, res) => {
       );
       following = true;
     }
-    const cnt = await pool.query(`SELECT COUNT(*)::int AS cnt FROM follows WHERE following_uid = $1`, [targetUid]);
-    return res.json({ ok: true, following, followersCount: cnt.rows[0].cnt });
+    const targetCnt = await pool.query(`SELECT COUNT(*)::int AS cnt FROM follows WHERE following_uid = $1`, [targetUid]);
+    const followerCnt = await pool.query(`SELECT COUNT(*)::int AS cnt FROM follows WHERE follower_uid = $1`, [followerUid]);
+    return res.json({
+      ok: true,
+      following,
+      followersCount: targetCnt.rows[0].cnt,
+      followingCount: followerCnt.rows[0].cnt
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.get("/api/search", async (req, res) => {
+  try {
+    const q = String(req.query.q || "").trim().replace(/^@/, "").slice(0, 120);
+    const uid = String(req.query.uid || "");
+    if (!q) return res.json({ ok: true, users: [], posts: [] });
+    const like = `%${q.toLowerCase()}%`;
+
+    const uRes = await pool.query(
+      `SELECT uid, username, display_name, country, avatar_id, avatar_bg, bio, trust_score, is_founder, plan_tier, wallet_address,
+              (SELECT COUNT(*)::int FROM follows WHERE following_uid = users.uid) AS followers_count
+       FROM users
+       WHERE LOWER(username) LIKE $1 OR LOWER(display_name) LIKE $1 OR LOWER(bio) LIKE $1
+       ORDER BY followers_count DESC, username ASC
+       LIMIT 15`,
+      [like]
+    );
+
+    const params = [like];
+    let viewerSelect = `, ARRAY[]::text[] AS my_reactions, FALSE AS my_reposted, FALSE AS my_bookmarked, FALSE AS author_is_following`;
+    if (uid) {
+      const idx = params.push(uid);
+      viewerSelect = `,
+        COALESCE(
+          (SELECT ARRAY_AGG(pr.kind) FROM post_reactions pr WHERE pr.post_id = COALESCE(p.repost_of, p.id) AND pr.uid = $${idx}),
+          ARRAY[]::text[]
+        ) AS my_reactions,
+        EXISTS(
+          SELECT 1 FROM posts rp WHERE rp.repost_of = COALESCE(p.repost_of, p.id) AND rp.author_uid = $${idx}
+        ) AS my_reposted,
+        EXISTS(
+          SELECT 1 FROM bookmarks bm WHERE bm.post_id = COALESCE(p.repost_of, p.id) AND bm.uid = $${idx}
+        ) AS my_bookmarked,
+        EXISTS(
+          SELECT 1 FROM follows f WHERE f.follower_uid = $${idx} AND f.following_uid = p.author_uid
+        ) AS author_is_following`;
+    }
+
+    const pRes = await pool.query(
+      `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
+              u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at,
+              (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
+              (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
+              (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = COALESCE(p.repost_of, p.id)) AS quote_count,
+              op.id AS orig_id, op.body AS orig_body, op.link_url AS orig_link_url, op.created_at AS orig_created_at,
+              ou.username AS orig_username, ou.display_name AS orig_display_name, ou.country AS orig_country,
+              ou.avatar_id AS orig_avatar_id, ou.avatar_bg AS orig_avatar_bg, ou.trust_score AS orig_trust_score,
+              ou.is_founder AS orig_is_founder
+              ${viewerSelect}
+       FROM posts p
+       JOIN users u ON u.uid = p.author_uid
+       LEFT JOIN posts op ON op.id = COALESCE(p.repost_of, p.quote_of)
+       LEFT JOIN users ou ON ou.uid = op.author_uid
+       WHERE p.parent_id IS NULL
+         AND (
+           LOWER(p.body) LIKE $1
+           OR LOWER(COALESCE(p.link_url, '')) LIKE $1
+           OR LOWER(u.username) LIKE $1
+           OR LOWER(u.display_name) LIKE $1
+           OR LOWER(COALESCE(op.body, '')) LIKE $1
+         )
+       ORDER BY p.created_at DESC
+       LIMIT 40`,
+      params
+    );
+
+    return res.json({
+      ok: true,
+      users: uRes.rows.map(decorateUser),
+      posts: pRes.rows.map((r) => ({
+        ...r,
+        is_founder: isFounder(r),
+        is_unlimited: isUnlimitedUser(r),
+        trust_score: isFounder(r) ? 100 : r.trust_score
+      }))
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.get("/api/bookmarks/:uid", async (req, res) => {
+  try {
+    const uid = String(req.params.uid || "");
+    const result = await pool.query(
+      `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
+              u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at,
+              b.created_at AS bookmarked_at,
+              TRUE AS my_bookmarked,
+              (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
+              (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
+              (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = COALESCE(p.repost_of, p.id)) AS quote_count,
+              COALESCE(
+                (SELECT ARRAY_AGG(pr.kind) FROM post_reactions pr WHERE pr.post_id = COALESCE(p.repost_of, p.id) AND pr.uid = $1),
+                ARRAY[]::text[]
+              ) AS my_reactions,
+              EXISTS(
+                SELECT 1 FROM posts rp WHERE rp.repost_of = COALESCE(p.repost_of, p.id) AND rp.author_uid = $1
+              ) AS my_reposted,
+              EXISTS(
+                SELECT 1 FROM follows f WHERE f.follower_uid = $1 AND f.following_uid = p.author_uid
+              ) AS author_is_following
+       FROM bookmarks b
+       JOIN posts p ON p.id = b.post_id
+       JOIN users u ON u.uid = p.author_uid
+       WHERE b.uid = $1
+       ORDER BY b.created_at DESC
+       LIMIT 100`,
+      [uid]
+    );
+    return res.json({
+      ok: true,
+      posts: result.rows.map((r) => ({
+        ...r,
+        is_founder: isFounder(r),
+        is_unlimited: isUnlimitedUser(r),
+        trust_score: isFounder(r) ? 100 : r.trust_score
+      }))
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post("/api/posts/:id/bookmark", async (req, res) => {
+  try {
+    const { uid } = req.body || {};
+    if (!uid) return res.status(401).json({ ok: false, error: "Sign in to bookmark posts." });
+    const origRes = await pool.query(`SELECT id, repost_of FROM posts WHERE id = $1`, [req.params.id]);
+    if (!origRes.rows.length) return res.status(404).json({ ok: false, error: "Post not found." });
+    const targetId = origRes.rows[0].repost_of || origRes.rows[0].id;
+
+    const existing = await pool.query(
+      `SELECT 1 FROM bookmarks WHERE uid = $1 AND post_id = $2`,
+      [uid, targetId]
+    );
+    let bookmarked = false;
+    if (existing.rows.length) {
+      await pool.query(`DELETE FROM bookmarks WHERE uid = $1 AND post_id = $2`, [uid, targetId]);
+    } else {
+      await pool.query(
+        `INSERT INTO bookmarks (uid, post_id, created_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+        [uid, targetId, Date.now()]
+      );
+      bookmarked = true;
+    }
+    const cnt = await pool.query(`SELECT COUNT(*)::int AS cnt FROM bookmarks WHERE uid = $1`, [uid]);
+    return res.json({ ok: true, bookmarked, postId: targetId, bookmarksCount: cnt.rows[0].cnt });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
@@ -475,7 +650,7 @@ app.get("/api/posts", async (req, res) => {
     where += ` AND p.author_uid IN (SELECT following_uid FROM follows WHERE follower_uid = $1)`;
   }
 
-  let extraSelect = `, ARRAY[]::text[] AS my_reactions, FALSE AS my_reposted, FALSE AS author_is_following`;
+  let extraSelect = `, ARRAY[]::text[] AS my_reactions, FALSE AS my_reposted, FALSE AS my_bookmarked, FALSE AS author_is_following`;
   if (uid) {
     const idx = params.push(uid);
     extraSelect = `,
@@ -486,6 +661,9 @@ app.get("/api/posts", async (req, res) => {
       EXISTS(
         SELECT 1 FROM posts rp WHERE rp.repost_of = COALESCE(p.repost_of, p.id) AND rp.author_uid = $${idx}
       ) AS my_reposted,
+      EXISTS(
+        SELECT 1 FROM bookmarks bm WHERE bm.post_id = COALESCE(p.repost_of, p.id) AND bm.uid = $${idx}
+      ) AS my_bookmarked,
       EXISTS(
         SELECT 1 FROM follows f WHERE f.follower_uid = $${idx} AND f.following_uid = p.author_uid
       ) AS author_is_following`;
@@ -729,6 +907,7 @@ app.get("/api/posts/:id/comments", async (req, res) => {
 });
 
 app.get("/api/predictions", async (req, res) => {
+  const uid = String(req.query.uid || "");
   const preds = await pool.query(
     `SELECT pr.*, u.username, u.trust_score, u.is_founder
      FROM predictions pr
@@ -741,7 +920,15 @@ app.get("/api/predictions", async (req, res) => {
      FROM prediction_votes
      GROUP BY prediction_id, option_index`
   );
-  res.json({ ok: true, predictions: preds.rows, votes: votes.rows });
+  let myVotes = {};
+  if (uid) {
+    const mv = await pool.query(
+      `SELECT prediction_id, option_index FROM prediction_votes WHERE uid = $1`,
+      [uid]
+    );
+    for (const row of mv.rows) myVotes[row.prediction_id] = row.option_index;
+  }
+  res.json({ ok: true, predictions: preds.rows, votes: votes.rows, myVotes });
 });
 
 app.post("/api/predictions", async (req, res) => {
@@ -810,7 +997,7 @@ app.get("/api/dms/:uid", async (req, res) => {
      JOIN users r ON r.uid = d.recipient_uid
      WHERE d.sender_uid = $1 OR d.recipient_uid = $1
      ORDER BY d.created_at DESC
-     LIMIT 100`,
+     LIMIT 150`,
     [req.params.uid]
   );
   res.json({ ok: true, dms: result.rows });
@@ -922,7 +1109,7 @@ app.post("/api/admin/reset-demo", async (req, res) => {
   if (!isFounder(caller)) {
     return res.status(403).json({ ok: false, error: "Founder only." });
   }
-  await pool.query(`TRUNCATE TABLE post_reactions, follows, dms, prediction_votes, predictions, posts, trust_events, user_blocks, users CASCADE`);
+  await pool.query(`TRUNCATE TABLE bookmarks, post_reactions, follows, dms, prediction_votes, predictions, posts, trust_events, user_blocks, users CASCADE`);
   res.json({ ok: true, message: "Demo tables wiped. Feedback preserved." });
 });
 
