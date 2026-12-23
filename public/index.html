@@ -86,7 +86,7 @@
     .share-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 10px; }
     .modal-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.72); display: none; align-items: center; justify-content: center; padding: 14px; }
     .modal-backdrop.open { display: flex; }
-    .modal-card { width: 100%; max-width: 540px; max-height: 86vh; overflow-y: auto; background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 16px; }
+    .modal-card { width: 100%; max-width: 580px; max-height: 88vh; overflow-y: auto; background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 16px; }
   </style>
 </head>
 <body>
@@ -179,10 +179,7 @@
       <div class="card">
         <div class="row" style="margin-bottom:8px;">
           <strong>Saved Bookmarks</strong>
-          <div class="row">
-            <a class="btn-secondary" href="/bookmarks.html" target="_blank" rel="noopener noreferrer">Open New Tab ↗</a>
-            <button class="btn-secondary" onclick="loadBookmarksTab()">Refresh</button>
-          </div>
+          <button class="btn-secondary" onclick="loadBookmarksTab()">Refresh</button>
         </div>
         <div id="bookmarks-list"><div class="meta">Sign in to view saved bookmarks.</div></div>
       </div>
@@ -252,6 +249,15 @@
   </div>
 
   <!-- Modals -->
+  <div id="post-detail-modal" class="modal-backdrop" onclick="if(event.target===this)closePostDetailModal()">
+    <div class="modal-card">
+      <div class="row" style="margin-bottom:10px;">
+        <strong>Post &amp; Replies</strong>
+        <button class="btn-secondary" onclick="closePostDetailModal()">Close</button>
+      </div>
+      <div id="post-detail-body"><div class="meta">Loading post...</div></div>
+    </div>
+  </div>
   <div id="post-sheet-modal" class="modal-backdrop" onclick="if(event.target===this)closePostSheet()"><div class="modal-card" style="max-width:380px;"><div class="row" style="margin-bottom:10px;"><strong id="sheet-title">Options</strong><button class="btn-secondary" onclick="closePostSheet()">Close</button></div><div id="sheet-items" style="display:flex; flex-direction:column; gap:4px;"></div></div></div>
   <div id="user-modal" class="modal-backdrop" onclick="if(event.target===this)closeUserModal()"><div class="modal-card"><div class="row" style="margin-bottom:10px;"><strong>Pioneer Profile</strong><button class="btn-secondary" onclick="closeUserModal()">Close</button></div><div id="user-modal-body"><div class="meta">Loading profile...</div></div></div></div>
   <div id="quote-modal" class="modal-backdrop" onclick="if(event.target===this)closeQuoteModal()"><div class="modal-card"><div class="row" style="margin-bottom:10px;"><strong>Quote Post</strong><button class="btn-secondary" onclick="closeQuoteModal()">Cancel</button></div><textarea id="quote-body" maxlength="500" placeholder="Add your thoughts..."></textarea><div id="quote-preview" class="quote-card"></div><div class="row" style="margin-top:10px;"><span class="meta">Max 500 chars</span><button class="btn" type="button" onclick="submitQuotePost()">Publish Quote</button></div></div></div>
@@ -266,7 +272,8 @@
     let currentUser = null, feedMode = "all", dmFilter = "threads", cachedDms = [];
     let selectedAvatar = "av_initials", selectedBg = "bg_purple";
     let followedUids = new Set(), bookmarkedPostIds = new Set(), mutedUids = new Set(), openCommentPosts = new Set();
-    let savingProfile = false, pendingQuotePost = null, editingPostId = null, cachedPostsById = {}, searchTimer = null;
+    let savingProfile = false, pendingQuotePost = null, editingPostId = null, activeDetailPostId = null;
+    let cachedPostsById = {}, searchTimer = null;
 
     const AVATARS = [
       { id: "av_initials", icon: "AB" }, { id: "av_pi", icon: "π" }, { id: "av_rocket", icon: "🚀" }, { id: "av_brain", icon: "🧠" },
@@ -351,6 +358,109 @@
       setStatus(data.pinned ? "Post pinned to top of profile." : "Unpinned post.");
       loadMyProfilePosts();
       loadPosts();
+      if (activeDetailPostId) openPostDetail(activeDetailPostId);
+    }
+
+    function closePostDetailModal() {
+      activeDetailPostId = null;
+      document.getElementById("post-detail-modal").classList.remove("open");
+    }
+
+    async function openPostDetail(postId) {
+      const modal = document.getElementById("post-detail-modal");
+      const bodyEl = document.getElementById("post-detail-body");
+      activeDetailPostId = postId;
+      modal.classList.add("open");
+      bodyEl.innerHTML = `<div class="meta">Loading post &amp; replies...</div>`;
+
+      const uidParam = currentUser ? `?uid=${encodeURIComponent(currentUser.uid)}` : "";
+      const [pResp, cResp] = await Promise.all([
+        fetch(`/api/posts/${encodeURIComponent(postId)}${uidParam}`),
+        fetch(`/api/posts/${encodeURIComponent(postId)}/comments`)
+      ]);
+      const pData = await pResp.json().catch(() => ({}));
+      const cData = await cResp.json().catch(() => ({}));
+
+      if (!pResp.ok || !pData.ok || !pData.post) {
+        bodyEl.innerHTML = `<div class="meta">${escapeHtml(pData.error || "Post not found.")}</div>`;
+        return;
+      }
+
+      const p = pData.post;
+      const targetId = p.repost_of || p.id;
+      cachedPostsById[p.id] = p;
+      cachedPostsById[targetId] = p;
+      fetch(`/api/posts/${encodeURIComponent(targetId)}/view`, { method: "POST" }).catch(() => {});
+
+      const myReacts = Array.isArray(p.my_reactions) ? p.my_reactions : [];
+      const isSaved = Boolean(p.my_bookmarked) || bookmarkedPostIds.has(targetId);
+      const isPinned = Boolean(p.is_pinned || (p.pinned_post_id && p.pinned_post_id === p.id));
+      const comments = cData.comments || [];
+      const displayName = p.display_name || ("@" + p.username);
+
+      bodyEl.innerHTML = `
+        ${isPinned ? `<div class="repost-tag">📌 Pinned post</div>` : ""}
+        <div class="row">
+          <div class="user-head clickable-user" onclick="closePostDetailModal(); openUserProfile('${escapeHtml(p.username)}')">
+            ${renderAvatarHtml(p, "lg")}
+            <div>
+              <strong>${escapeHtml(displayName)}${countryFlag(p.country)}</strong>
+              <div class="meta">@${escapeHtml(p.username)} · ${timeAgo(p.created_at)}${p.updated_at ? " · edited" : ""}</div>
+            </div>
+          </div>
+          <span class="badge ${trustClass(p.trust_score)}">Trust ${Number(p.trust_score ?? 50)}</span>
+        </div>
+        <div class="post-body" style="font-size:15px;">${escapeHtml(p.repost_of ? (p.orig_body || "[Repost]") : p.body)}</div>
+        ${p.link_url ? `<a class="link-chip" href="${escapeHtml(p.link_url)}" target="_blank" rel="noopener noreferrer">↗ ${escapeHtml(p.link_url)}</a>` : ""}
+        <div class="stats-row">
+          <span><strong>${Number(p.comment_count || comments.length)}</strong> Replies</span>
+          <span><strong>${Number(p.repost_count || 0)}</strong> Reposts</span>
+          <span><strong>${Number(p.fires || 0)}</strong> Fires</span>
+          <span><strong>${Number(p.views || 0)}</strong> Views</span>
+        </div>
+        <div class="actions">
+          <button class="btn-secondary ${myReacts.includes("fire") ? "active-react" : ""}" onclick="reactPost('${escapeHtml(targetId)}', 'fire')">🔥 ${Number(p.fires || 0)}</button>
+          <button class="btn-secondary ${p.my_reposted ? "active-react" : ""}" onclick="repostPost('${escapeHtml(targetId)}')">🔁 ${Number(p.repost_count || 0)}</button>
+          <button class="btn-secondary ${isSaved ? "active-react" : ""}" onclick="toggleBookmark('${escapeHtml(targetId)}')">📑 ${isSaved ? "Saved" : "Bookmark"}</button>
+          <button class="btn-secondary ${myReacts.includes("dislike") ? "active-react" : ""}" onclick="reactPost('${escapeHtml(targetId)}', 'dislike')">👎 ${Number(p.dislikes || 0)}</button>
+          <button class="btn-secondary ${myReacts.includes("flag") ? "active-react" : ""}" onclick="reactPost('${escapeHtml(targetId)}', 'flag')">🚩 ${Number(p.flags || 0)}</button>
+          <button class="btn-secondary" onclick="openShareModal('${escapeHtml(targetId)}')">↗</button>
+        </div>
+        <div style="margin-top:12px; border-top:1px solid var(--border); padding-top:12px;">
+          <strong style="display:block; margin-bottom:8px;">Replies (${comments.length})</strong>
+          <div class="row" style="margin-bottom:10px;">
+            <input id="detail-reply-input" type="text" placeholder="Post your reply..." style="flex:1; margin:0;" />
+            <button class="btn" onclick="sendDetailReply('${escapeHtml(targetId)}')">Reply</button>
+          </div>
+          ${comments.length ? comments.map((c) => `
+            <div class="comment-item">
+              <div class="row">
+                <strong class="clickable-user" onclick="closePostDetailModal(); openUserProfile('${escapeHtml(c.username)}')">@${escapeHtml(c.username)}</strong>
+                <span class="meta">${timeAgo(c.created_at)}</span>
+              </div>
+              <div style="margin-top:4px;">${escapeHtml(c.body)}</div>
+            </div>
+          `).join("") : `<div class="meta">No replies yet.</div>`}
+        </div>
+      `;
+    }
+
+    async function sendDetailReply(targetId) {
+      if (!currentUser) return setStatus("Sign in to reply.");
+      const input = document.getElementById("detail-reply-input");
+      const body = (input?.value || "").trim();
+      if (!body) return;
+      const r = await fetch("/api/posts", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uid: currentUser.uid, parentId: targetId, body })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) return setStatus(d.error || "Could not reply.");
+      input.value = "";
+      loadPosts();
+      loadBookmarksTab();
+      loadMyProfilePosts();
+      openPostDetail(targetId);
     }
 
     function openPostMoreSheet(postId) {
@@ -363,6 +473,7 @@
       const isPinned = currentUser && currentUser.pinned_post_id === p.id;
       const canMod = isMe && canModifyPostClient(p);
       const items = [];
+      items.push(`<button class="menu-item" onclick="closePostSheet(); openPostDetail('${escapeHtml(targetId)}')">💬 Open post &amp; replies</button>`);
       if (currentUser) items.push(`<button class="menu-item" onclick="closePostSheet(); toggleBookmark('${escapeHtml(targetId)}')">${isSaved ? "🔖 Remove bookmark" : "📑 Bookmark post"}</button>`);
       if (isMe && !isRepost) items.push(`<button class="menu-item" onclick="closePostSheet(); togglePinPost('${escapeHtml(p.id)}')">${isPinned ? "📌 Unpin from profile" : "📌 Pin to profile top"}</button>`);
       if (currentUser && !isMe) items.push(`<button class="menu-item" onclick="closePostSheet(); openDmWith('${escapeHtml(p.username)}')">✉️ DM @${escapeHtml(p.username)}</button>`);
@@ -428,7 +539,7 @@
       const users = (data.users || []).filter((u) => !mutedUids.has(u.uid));
       const posts = (data.posts || []).filter((p) => !mutedUids.has(p.author_uid));
       for (const p of posts) cachedPostsById[p.id] = p;
-      box.innerHTML = `<div class="card"><div class="meta"><strong>Pioneers</strong> (${users.length})</div>${users.map((u) => `<div class="comment-item row" style="cursor:pointer;" onclick="openUserProfile('${escapeHtml(u.username)}')"><strong>@${escapeHtml(u.username)}</strong><span class="badge">${Number(u.followers_count||0)} followers</span></div>`).join("") || `<div class="meta">None</div>`}<div class="meta" style="margin-top:10px;"><strong>Posts</strong> (${posts.length})</div>${posts.map((p) => `<div class="comment-item" style="cursor:pointer;" onclick="openUserProfile('${escapeHtml(p.username)}')"><strong>@${escapeHtml(p.username)}</strong>: ${escapeHtml(p.body || p.orig_body || "[Repost]")}</div>`).join("") || `<div class="meta">None</div>`}</div>`;
+      box.innerHTML = `<div class="card"><div class="meta"><strong>Pioneers</strong> (${users.length})</div>${users.map((u) => `<div class="comment-item row" style="cursor:pointer;" onclick="openUserProfile('${escapeHtml(u.username)}')"><strong>@${escapeHtml(u.username)}</strong><span class="badge">${Number(u.followers_count||0)} followers</span></div>`).join("") || `<div class="meta">None</div>`}<div class="meta" style="margin-top:10px;"><strong>Posts</strong> (${posts.length})</div>${posts.map((p) => `<div class="comment-item" style="cursor:pointer;" onclick="openPostDetail('${escapeHtml(p.repost_of || p.id)}')"><strong>@${escapeHtml(p.username)}</strong>: ${escapeHtml(p.body || p.orig_body || "[Repost]")}</div>`).join("") || `<div class="meta">None</div>`}</div>`;
     }
 
     function updateTierReportUI() {
@@ -497,6 +608,7 @@
       const targetId = p.repost_of || p.id;
       const isRepost = Boolean(p.repost_of);
       const isPinned = Boolean(p.is_pinned || (p.pinned_post_id && p.pinned_post_id === p.id));
+      const isSaved = Boolean(p.my_bookmarked) || bookmarkedPostIds.has(targetId);
       const walletBtn = p.wallet_address ? `<button class="btn-dollar" onclick="event.stopPropagation(); copyWallet('${escapeHtml(p.wallet_address)}')">$</button>` : "";
       const linkHtml = p.link_url ? `<a class="link-chip" href="${escapeHtml(p.link_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">↗ ${escapeHtml(p.link_url)}</a>` : "";
       const bodyHtml = isRepost ? renderEmbeddedOriginal(p) : `<div class="post-body">${escapeHtml(p.body)}</div>${p.quote_of ? renderEmbeddedOriginal(p) : ""}`;
@@ -513,13 +625,14 @@
             </div>
             <div class="row">${walletBtn}<button class="btn-secondary" onclick="event.stopPropagation(); openPostMoreSheet('${escapeHtml(p.id)}')">•••</button></div>
           </div>
-          <div class="post-click-area" onclick="openUserProfile('${escapeHtml(p.username)}')">${bodyHtml}${linkHtml}<div class="meta" style="margin-top:4px;">${timeAgo(p.created_at)}${p.updated_at ? " · edited" : ""}</div></div>
+          <div class="post-click-area" onclick="openPostDetail('${escapeHtml(targetId)}')">${bodyHtml}${linkHtml}<div class="meta" style="margin-top:4px;">${timeAgo(p.created_at)}${p.updated_at ? " · edited" : ""}</div></div>
           <div class="actions">
-            <button class="btn-secondary ${myReacts.includes("fire") ? "active-react" : ""}" onclick="reactPost('${escapeHtml(p.id)}', 'fire')">🔥 ${Number(p.fires || 0)}</button>
-            <button class="btn-secondary" onclick="toggleComments('${escapeHtml(p.id)}')">💬 ${Number(p.comment_count || 0)}</button>
+            <button class="btn-secondary ${myReacts.includes("fire") ? "active-react" : ""}" onclick="reactPost('${escapeHtml(targetId)}', 'fire')">🔥 ${Number(p.fires || 0)}</button>
+            <button class="btn-secondary" onclick="openPostDetail('${escapeHtml(targetId)}')">💬 ${Number(p.comment_count || 0)}</button>
             <button class="btn-secondary ${p.my_reposted ? "active-react" : ""}" onclick="event.stopPropagation(); openRepostSheet('${escapeHtml(p.id)}')">🔁 ${Number(p.repost_count || 0)}</button>
-            <button class="btn-secondary ${myReacts.includes("dislike") ? "active-react" : ""}" onclick="reactPost('${escapeHtml(p.id)}', 'dislike')">👎 ${Number(p.dislikes || 0)}</button>
-            <button class="btn-secondary ${myReacts.includes("flag") ? "active-react" : ""}" onclick="reactPost('${escapeHtml(p.id)}', 'flag')">🚩 ${Number(p.flags || 0)}</button>
+            <button class="btn-secondary ${isSaved ? "active-react" : ""}" onclick="event.stopPropagation(); toggleBookmark('${escapeHtml(targetId)}')" title="Bookmark">📑</button>
+            <button class="btn-secondary ${myReacts.includes("dislike") ? "active-react" : ""}" onclick="reactPost('${escapeHtml(targetId)}', 'dislike')">👎 ${Number(p.dislikes || 0)}</button>
+            <button class="btn-secondary ${myReacts.includes("flag") ? "active-react" : ""}" onclick="reactPost('${escapeHtml(targetId)}', 'flag')">🚩 ${Number(p.flags || 0)}</button>
             <span class="badge">👁 ${Number(p.views || 0)}</span>
             <button class="btn-secondary" onclick="openShareModal('${escapeHtml(targetId)}')">↗</button>
           </div>
@@ -551,12 +664,8 @@
       const data = await resp.json().catch(() => ({}));
       const posts = data.posts || [];
       bookmarkedPostIds = new Set(posts.map((p) => p.repost_of || p.id));
-      list.innerHTML = posts.length ? posts.map((p) => `
-        <div class="comment-item">
-          <div class="row"><strong>@${escapeHtml(p.username)}</strong><button class="btn-secondary" onclick="toggleBookmark('${escapeHtml(p.repost_of || p.id)}')">Remove</button></div>
-          <div style="margin-top:4px;">${escapeHtml(p.body || "[Repost]")}</div>
-        </div>
-      `).join("") : `<div class="meta">No bookmarked posts yet. Tap ••• on any post to bookmark it.</div>`;
+      for (const p of posts) cachedPostsById[p.id] = p;
+      list.innerHTML = posts.length ? posts.map((p) => renderPostCardHtml(p)).join("") : `<div class="meta">No bookmarked posts yet. Tap 📑 on any post to bookmark it.</div>`;
     }
 
     async function toggleBookmark(postId) {
@@ -567,6 +676,7 @@
       currentUser.bookmarks_count = data.bookmarksCount; localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
       setStatus(data.bookmarked ? "Saved to bookmarks." : "Removed bookmark.");
       loadPosts(); renderProfile(); loadBookmarksTab();
+      if (activeDetailPostId) openPostDetail(activeDetailPostId);
     }
 
     function getPostShareUrl(postId) { return `${window.location.origin}${window.location.pathname}?post=${encodeURIComponent(postId)}`; }
@@ -599,10 +709,14 @@
       if (!confirm("Delete this post?")) return;
       const resp = await fetch(`/api/posts/${encodeURIComponent(postId)}`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uid: currentUser.uid }) });
       const data = await resp.json().catch(() => ({})); if (!resp.ok || !data.ok) return setStatus(data.error || "Could not delete post.");
-      loadPosts(); loadMyProfilePosts();
+      closePostDetailModal(); loadPosts(); loadBookmarksTab(); loadMyProfilePosts();
     }
     function muteUser(uid, username) { mutedUids.add(uid); setStatus(`Muted @${username}.`); loadPosts(); }
-    async function repostPost(postId) { const r = await fetch(`/api/posts/${encodeURIComponent(postId)}/repost`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uid: currentUser.uid }) }); const d = await r.json().catch(() => ({})); if (d.ok) loadPosts(); }
+    async function repostPost(postId) {
+      const r = await fetch(`/api/posts/${encodeURIComponent(postId)}/repost`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uid: currentUser.uid }) });
+      const d = await r.json().catch(() => ({}));
+      if (d.ok) { loadPosts(); loadBookmarksTab(); if (activeDetailPostId) openPostDetail(activeDetailPostId); }
+    }
     function openQuoteModal(postId) { const t = cachedPostsById[postId]; pendingQuotePost = t?.repost_of ? { id: t.repost_of, body: t.orig_body, username: t.orig_username } : t; document.getElementById("quote-body").value = ""; document.getElementById("quote-preview").innerHTML = `<strong>@${escapeHtml(pendingQuotePost?.username || "")}</strong><div class="post-body">${escapeHtml(pendingQuotePost?.body || "")}</div>`; document.getElementById("quote-modal").classList.add("open"); }
     function closeQuoteModal() { pendingQuotePost = null; document.getElementById("quote-modal").classList.remove("open"); }
     async function submitQuotePost() { const r = await fetch("/api/posts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uid: currentUser.uid, body: document.getElementById("quote-body").value.trim(), quoteOf: pendingQuotePost.id }) }); const d = await r.json().catch(() => ({})); if (d.ok) { closeQuoteModal(); loadPosts(); } }
@@ -622,10 +736,10 @@
       const posts = data.posts || [];
       for (const p of posts) cachedPostsById[p.id] = p;
       box.innerHTML = posts.length ? posts.map((p) => `
-        <div class="comment-item">
+        <div class="comment-item" style="cursor:pointer;" onclick="openPostDetail('${escapeHtml(p.id)}')">
           <div class="row">
             <span class="meta">${p.is_pinned ? '<span class="badge pin-pill">📌 Pinned</span> · ' : ''}${timeAgo(p.created_at)} · 🔥 ${Number(p.fires || 0)} · 💬 ${Number(p.comment_count || 0)} · 🔁 ${Number(p.repost_count || 0)}</span>
-            <button class="btn-secondary" onclick="togglePinPost('${escapeHtml(p.id)}')">${p.is_pinned ? "Unpin" : "Pin to Top"}</button>
+            <button class="btn-secondary" onclick="event.stopPropagation(); togglePinPost('${escapeHtml(p.id)}')">${p.is_pinned ? "Unpin" : "Pin to Top"}</button>
           </div>
           <div style="margin-top:6px;">${escapeHtml(p.body || "[Repost]")}</div>
         </div>
@@ -644,10 +758,10 @@
       const u = data.user, isMe = currentUser && currentUser.uid === u.uid;
       const isFollowingNow = followedUids.has(u.uid) || Boolean(u.is_following);
       const postsHtml = (data.posts || []).map((p) => `
-        <div class="comment-item">
+        <div class="comment-item" style="cursor:pointer;" onclick="closeUserModal(); openPostDetail('${escapeHtml(p.id)}')">
           <div class="row">
-            <span class="meta">${p.is_pinned ? '<span class="badge pin-pill">📌 Pinned</span> · ' : ''}${timeAgo(p.created_at)} · 🔥 ${Number(p.fires || 0)} · 🔁 ${Number(p.repost_count || 0)}</span>
-            ${isMe ? `<button class="btn-secondary" onclick="togglePinPost('${escapeHtml(p.id)}'); closeUserModal();">${p.is_pinned ? "Unpin" : "Pin"}</button>` : ""}
+            <span class="meta">${p.is_pinned ? '<span class="badge pin-pill">📌 Pinned</span> · ' : ''}${timeAgo(p.created_at)} · 🔥 ${Number(p.fires || 0)} · 💬 ${Number(p.comment_count || 0)} · 🔁 ${Number(p.repost_count || 0)}</span>
+            ${isMe ? `<button class="btn-secondary" onclick="event.stopPropagation(); togglePinPost('${escapeHtml(p.id)}'); closeUserModal();">${p.is_pinned ? "Unpin" : "Pin"}</button>` : ""}
           </div>
           <div style="margin-top:4px;">${escapeHtml(p.body || "[Repost]")}</div>
         </div>
@@ -670,8 +784,13 @@
       const d = await r.json().catch(() => ({})); if (!r.ok || !d.ok) return setStatus(d.error || "Could not delete account.");
       currentUser = null; localStorage.removeItem("talkexpress_user"); closeDeleteModal(); updateAuthUI(); loadPosts(); loadDms();
     }
-    async function reactPost(postId, kind) { if (!currentUser) return setStatus("Sign in to react."); const r = await fetch(`/api/posts/${encodeURIComponent(postId)}/react`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uid: currentUser.uid, kind }) }); const d = await r.json().catch(() => ({})); if (d.ok) { loadPosts(); loadMyProfilePosts(); } }
-    async function toggleComments(postId) { const box = document.getElementById("comments-" + postId); if (!box) return; if (openCommentPosts.has(postId)) { openCommentPosts.delete(postId); box.style.display = "none"; return; } openCommentPosts.add(postId); box.style.display = "block"; fetch(`/api/posts/${encodeURIComponent(postId)}/view`, { method: "POST" }).catch(() => {}); await renderComments(postId, true); }
+    async function reactPost(postId, kind) {
+      if (!currentUser) return setStatus("Sign in to react.");
+      const r = await fetch(`/api/posts/${encodeURIComponent(postId)}/react`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uid: currentUser.uid, kind }) });
+      const d = await r.json().catch(() => ({}));
+      if (d.ok) { loadPosts(); loadBookmarksTab(); loadMyProfilePosts(); if (activeDetailPostId) openPostDetail(activeDetailPostId); }
+    }
+    async function toggleComments(postId) { openPostDetail(postId); }
     async function renderComments(postId, showLoading) {
       const box = document.getElementById("comments-" + postId); if (!box) return; box.style.display = "block"; if (showLoading) box.innerHTML = `<div class="meta">Loading...</div>`;
       const r = await fetch(`/api/posts/${encodeURIComponent(postId)}/comments`); const d = await r.json().catch(() => ({})); const comments = d.comments || [];
