@@ -156,18 +156,9 @@
       background: #991b1b; color: #fff; border: 1px solid #ef4444;
       border-radius: 10px; padding: 9px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
     }
-    .menu-wrap { position: relative; display: inline-block; }
-    .menu-popover {
-      position: absolute; right: 0; bottom: 115%; z-index: 40;
-      min-width: 196px; background: #1e2230; border: 1px solid var(--border);
-      border-radius: 12px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.45);
-      display: none; flex-direction: column; gap: 2px;
-    }
-    .menu-popover.top-right { bottom: auto; top: 115%; }
-    .menu-popover.open { display: flex; }
     .menu-item {
       width: 100%; text-align: left; background: transparent; color: var(--text);
-      border: none; border-radius: 8px; padding: 8px 10px; font-size: 12px; font-weight: 600;
+      border: none; border-radius: 8px; padding: 10px 12px; font-size: 13px; font-weight: 600;
       cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px;
     }
     .menu-item:hover:not(:disabled) { background: rgba(255,255,255,0.08); }
@@ -375,6 +366,17 @@
     </section>
   </div>
 
+  <!-- Action Sheet Modal (3-dot & Repost/Quote) -->
+  <div id="post-sheet-modal" class="modal-backdrop" onclick="if(event.target===this)closePostSheet()">
+    <div class="modal-card" style="max-width:380px;">
+      <div class="row" style="margin-bottom:10px;">
+        <strong id="sheet-title">Options</strong>
+        <button class="btn-secondary" onclick="closePostSheet()">Close</button>
+      </div>
+      <div id="sheet-items" style="display:flex; flex-direction:column; gap:4px;"></div>
+    </div>
+  </div>
+
   <!-- User Profile Modal -->
   <div id="user-modal" class="modal-backdrop" onclick="if(event.target===this)closeUserModal()">
     <div class="modal-card">
@@ -447,15 +449,6 @@
       </div>
     </div>
   </div>
-<div id="post-sheet-modal" class="modal-backdrop" onclick="if(event.target===this)closePostSheet()">
-  <div class="modal-card" style="max-width:380px;">
-    <div class="row" style="margin-bottom:10px;">
-      <strong id="sheet-title">Options</strong>
-      <button class="btn-secondary" onclick="closePostSheet()">Close</button>
-    </div>
-    <div id="sheet-items" style="display:flex; flex-direction:column; gap:4px;"></div>
-  </div>
-</div>
 
   <script>
     const TALKCHATT_URL = "https://talkchatt3334.pinet.com";
@@ -612,70 +605,59 @@
       }
     }
 
-    function closeAllPopovers() {
-      document.querySelectorAll(".menu-popover.open").forEach((el) => el.classList.remove("open"));
+    function openPostMoreSheet(postId) {
+      const p = cachedPostsById[postId];
+      if (!p) return;
+
+      const isMe = currentUser && currentUser.uid === p.author_uid;
+      const isRepost = Boolean(p.repost_of);
+      const targetId = p.repost_of || p.id;
+      const isFol = Boolean(p.author_is_following) || followedUids.has(p.author_uid);
+      const canMod = isMe && canModifyPostClient(p);
+
+      const items = [];
+      if (isMe && !isRepost) {
+        items.push(`<button class="menu-item" ${canMod ? "" : "disabled"} onclick="closePostSheet(); openEditPostModal('${escapeHtml(p.id)}')">✏️ Edit post${canMod ? "" : " (1h limit)"}</button>`);
+      }
+      if (isMe) {
+        items.push(`<button class="menu-item danger" ${canMod ? "" : "disabled"} onclick="closePostSheet(); deletePost('${escapeHtml(p.id)}')">🗑 Delete post${canMod ? "" : " (1h limit)"}</button>`);
+      }
+      items.push(`<button class="menu-item" onclick="closePostSheet(); copyPostLink('${escapeHtml(targetId)}')">🔗 Copy link</button>`);
+      items.push(`<button class="menu-item" onclick="closePostSheet(); openShareModal('${escapeHtml(targetId)}')">📤 Share outside Pi Browser</button>`);
+
+      if (currentUser && !isMe) {
+        items.push(`<button class="menu-item" onclick="closePostSheet(); toggleFollow('${escapeHtml(p.author_uid)}')">${isFol ? "✓ Unfollow @" + escapeHtml(p.username) : "+ Follow @" + escapeHtml(p.username)}</button>`);
+        items.push(`<button class="menu-item" onclick="closePostSheet(); muteUser('${escapeHtml(p.author_uid)}', '${escapeHtml(p.username)}')">🔇 Mute @${escapeHtml(p.username)}</button>`);
+        items.push(`<button class="menu-item danger" onclick="closePostSheet(); blockUser('${escapeHtml(p.author_uid)}', '${escapeHtml(p.username)}')">🚫 Block @${escapeHtml(p.username)}</button>`);
+      }
+      if (currentUser) {
+        items.push(`<button class="menu-item" onclick="closePostSheet(); reactPost('${escapeHtml(p.id)}', 'flag')">🚩 Report / Flag</button>`);
+      }
+
+      document.getElementById("sheet-title").textContent = "Post Options";
+      document.getElementById("sheet-items").innerHTML = items.join("");
+      document.getElementById("post-sheet-modal").classList.add("open");
     }
 
-    document.addEventListener("click", (e) => {
-      if (!e.target.closest(".menu-wrap")) closeAllPopovers();
-    });
+    function openRepostSheet(postId) {
+      const p = cachedPostsById[postId];
+      if (!p) return;
+      const targetId = p.repost_of || p.id;
+      const repostActive = Boolean(p.my_reposted);
+      const repostCount = Number(p.repost_count || 0);
+      const quoteCount = Number(p.quote_count || 0);
 
-    // Replace togglePopover, closeAllPopovers, and document click handler with a single Action Sheet modal
-let activeActionSheetPostId = null;
+      document.getElementById("sheet-title").textContent = "Repost or Quote";
+      document.getElementById("sheet-items").innerHTML = `
+        <button class="menu-item" onclick="closePostSheet(); repostPost('${escapeHtml(targetId)}')">🔁 ${repostActive ? "Undo Repost (Neon)" : "Repost (Neon)"} <span>${repostCount}</span></button>
+        <button class="menu-item" onclick="closePostSheet(); openQuoteModal('${escapeHtml(targetId)}')">❞ Quote Post <span>${quoteCount}</span></button>
+      `;
+      document.getElementById("post-sheet-modal").classList.add("open");
+    }
 
-function openPostMoreSheet(postId) {
-  const p = cachedPostsById[postId];
-  if (!p) return;
-  activeActionSheetPostId = postId;
-
-  const isMe = currentUser && currentUser.uid === p.author_uid;
-  const isRepost = Boolean(p.repost_of);
-  const targetId = p.repost_of || p.id;
-  const isFol = followedUids.has(p.author_uid);
-  const canMod = isMe && canModifyPostClient(p);
-
-  const items = [];
-  if (isMe && !isRepost) {
-    items.push(`<button class="menu-item" ${canMod ? "" : "disabled"} onclick="closePostSheet(); openEditPostModal('${escapeHtml(p.id)}')">✏️ Edit post${canMod ? "" : " (1h limit)"}</button>`);
-  }
-  if (isMe) {
-    items.push(`<button class="menu-item danger" ${canMod ? "" : "disabled"} onclick="closePostSheet(); deletePost('${escapeHtml(p.id)}')">🗑 Delete post${canMod ? "" : " (1h limit)"}</button>`);
-  }
-  items.push(`<button class="menu-item" onclick="closePostSheet(); copyPostLink('${escapeHtml(targetId)}')">🔗 Copy link</button>`);
-  items.push(`<button class="menu-item" onclick="closePostSheet(); openShareModal('${escapeHtml(targetId)}')">📤 Share outside Pi Browser</button>`);
-
-  if (currentUser && !isMe) {
-    items.push(`<button class="menu-item" onclick="closePostSheet(); toggleFollow('${escapeHtml(p.author_uid)}')">${isFol ? "✓ Unfollow @" + escapeHtml(p.username) : "+ Follow @" + escapeHtml(p.username)}</button>`);
-    items.push(`<button class="menu-item" onclick="closePostSheet(); muteUser('${escapeHtml(p.author_uid)}', '${escapeHtml(p.username)}')">🔇 Mute @${escapeHtml(p.username)}</button>`);
-    items.push(`<button class="menu-item danger" onclick="closePostSheet(); blockUser('${escapeHtml(p.author_uid)}', '${escapeHtml(p.username)}')">🚫 Block @${escapeHtml(p.username)}</button>`);
-  }
-  if (currentUser) {
-    items.push(`<button class="menu-item" onclick="closePostSheet(); reactPost('${escapeHtml(p.id)}', 'flag')">🚩 Report / Flag</button>`);
-  }
-
-  document.getElementById("sheet-title").textContent = "Post Options";
-  document.getElementById("sheet-items").innerHTML = items.join("");
-  document.getElementById("post-sheet-modal").classList.add("open");
-}
-
-function openRepostSheet(postId) {
-  const p = cachedPostsById[postId];
-  if (!p) return;
-  const targetId = p.repost_of || p.id;
-  const repostActive = Boolean(p.my_reposted);
-
-  document.getElementById("sheet-title").textContent = "Repost or Quote";
-  document.getElementById("sheet-items").innerHTML = `
-    <button class="menu-item" onclick="closePostSheet(); repostPost('${escapeHtml(targetId)}')">🔁 ${repostActive ? "Undo Repost (Neon)" : "Repost (Neon)"}</button>
-    <button class="menu-item" onclick="closePostSheet(); openQuoteModal('${escapeHtml(targetId)}')">❞ Quote Post <span>${Number(p.quote_count || 0)}</span></button>
-  `;
-  document.getElementById("post-sheet-modal").classList.add("open");
-}
-
-function closePostSheet() {
-  activeActionSheetPostId = null;
-  document.getElementById("post-sheet-modal").classList.remove("open");
-}
+    function closePostSheet() {
+      document.getElementById("post-sheet-modal").classList.remove("open");
+    }
 
     function toggleProfileEdit(show) {
       const editCard = document.getElementById("profile-edit");
@@ -855,7 +837,11 @@ function closePostSheet() {
         const data = await resp.json();
         const posts = (data.posts || []).filter((p) => !mutedUids.has(p.author_uid));
         cachedPostsById = {};
-        for (const p of posts) cachedPostsById[p.id] = p;
+        followedUids = new Set();
+        for (const p of posts) {
+          cachedPostsById[p.id] = p;
+          if (p.author_is_following) followedUids.add(p.author_uid);
+        }
 
         if (!posts.length) {
           list.innerHTML = `<div class="card meta">${feedMode === "following" ? "Follow people to see their posts here." : "No posts yet. Be the first to post!"}</div>`;
@@ -874,9 +860,6 @@ function closePostSheet() {
             ? `<button class="btn-dollar" title="Copy Pi wallet address" onclick="event.stopPropagation(); copyWallet('${escapeHtml(p.wallet_address)}')">$</button>` : "";
           const linkHtml = p.link_url
             ? `<a class="link-chip" href="${escapeHtml(p.link_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">↗ ${escapeHtml(p.link_url)}</a>` : "";
-          const isMe = currentUser && currentUser.uid === p.author_uid;
-          const isFol = followedUids.has(p.author_uid);
-          const canMod = isMe && canModifyPostClient(p);
           const editedTag = p.updated_at ? ` · edited` : "";
 
           const isRepost = Boolean(p.repost_of);
@@ -886,29 +869,6 @@ function closePostSheet() {
             ? renderEmbeddedOriginal(p)
             : `<div class="post-body">${escapeHtml(p.body)}</div>${p.quote_of ? renderEmbeddedOriginal(p) : ""}`;
           const targetId = p.repost_of || p.id;
-
-          const threeDotItems = [
-            isMe && !isRepost
-              ? `<button class="menu-item" ${canMod ? "" : "disabled"} onclick="closeAllPopovers(); openEditPostModal('${escapeHtml(p.id)}')">✏️ Edit post${canMod ? "" : " (1h expired)"}</button>`
-              : "",
-            isMe
-              ? `<button class="menu-item danger" ${canMod ? "" : "disabled"} onclick="closeAllPopovers(); deletePost('${escapeHtml(p.id)}')">🗑 Delete post${canMod ? "" : " (1h expired)"}</button>`
-              : "",
-            `<button class="menu-item" onclick="closeAllPopovers(); copyPostLink('${escapeHtml(targetId)}')">🔗 Copy link</button>`,
-            `<button class="menu-item" onclick="closeAllPopovers(); openShareModal('${escapeHtml(targetId)}')">📤 Share outside Pi Browser</button>`,
-            currentUser && !isMe
-              ? `<button class="menu-item" onclick="closeAllPopovers(); toggleFollow('${escapeHtml(p.author_uid)}')">${isFol ? "✓ Unfollow @" + escapeHtml(p.username) : "+ Follow @" + escapeHtml(p.username)}</button>`
-              : "",
-            currentUser && !isMe
-              ? `<button class="menu-item" onclick="closeAllPopovers(); muteUser('${escapeHtml(p.author_uid)}', '${escapeHtml(p.username)}')">🔇 Mute @${escapeHtml(p.username)}</button>`
-              : "",
-            currentUser && !isMe
-              ? `<button class="menu-item danger" onclick="closeAllPopovers(); blockUser('${escapeHtml(p.author_uid)}', '${escapeHtml(p.username)}')">🚫 Block @${escapeHtml(p.username)}</button>`
-              : "",
-            currentUser
-              ? `<button class="menu-item" onclick="closeAllPopovers(); reactPost('${escapeHtml(p.id)}', 'flag')">🚩 Report / Flag</button>`
-              : ""
-          ].filter(Boolean).join("");
 
           return `
             <div class="card">
@@ -929,10 +889,7 @@ function closePostSheet() {
                 </div>
                 <div class="row">
                   ${walletBtn}
-                  <div class="menu-wrap">
-                    <button class="btn-secondary" title="More options" onclick="togglePopover('more-${escapeHtml(p.id)}', event)">•••</button>
-                    <div id="more-${escapeHtml(p.id)}" class="menu-popover top-right">${threeDotItems}</div>
-                  </div>
+                  <button class="btn-secondary" title="More options" onclick="event.stopPropagation(); openPostMoreSheet('${escapeHtml(p.id)}')">•••</button>
                 </div>
               </div>
               <div class="post-click-area" onclick="openUserProfile('${escapeHtml(p.username)}')">
@@ -943,13 +900,7 @@ function closePostSheet() {
               <div class="actions">
                 <button class="btn-secondary ${hasFire}" onclick="reactPost('${escapeHtml(p.id)}', 'fire')">🔥 ${Number(p.fires || 0)}</button>
                 <button class="btn-secondary" onclick="toggleComments('${escapeHtml(p.id)}')">💬 ${Number(p.comment_count || 0)}</button>
-                <div class="menu-wrap">
-                  <button class="btn-secondary ${repostActive}" onclick="togglePopover('rp-${escapeHtml(p.id)}', event)">🔁 ${Number(p.repost_count || 0)}</button>
-                  <div id="rp-${escapeHtml(p.id)}" class="menu-popover">
-                    <button class="menu-item" onclick="closeAllPopovers(); repostPost('${escapeHtml(targetId)}')">🔁 ${repostActive ? "Undo Repost" : "Repost"}</button>
-                    <button class="menu-item" onclick="closeAllPopovers(); openQuoteModal('${escapeHtml(targetId)}')">❞ Quote Post <span>${Number(p.quote_count || 0)}</span></button>
-                  </div>
-                </div>
+                <button class="btn-secondary ${repostActive}" onclick="event.stopPropagation(); openRepostSheet('${escapeHtml(p.id)}')">🔁 ${Number(p.repost_count || 0)}</button>
                 <button class="btn-secondary ${hasDislike}" onclick="reactPost('${escapeHtml(p.id)}', 'dislike')">👎 ${Number(p.dislikes || 0)}</button>
                 <button class="btn-secondary ${hasFlag}" onclick="reactPost('${escapeHtml(p.id)}', 'flag')">🚩 ${Number(p.flags || 0)}</button>
                 <span class="badge">👁 ${Number(p.views || 0)}</span>
@@ -1092,14 +1043,16 @@ function closePostSheet() {
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data.ok) return setStatus(data.error || "Repost failed.");
-      setStatus(data.reposted ? "Reposted to your feed." : "Removed repost.");
+      setStatus(data.reposted ? "Reposted to Neon." : "Removed repost from Neon.");
       loadPosts();
     }
 
     function openQuoteModal(postId) {
       if (!currentUser) return setStatus("Sign in to quote posts.");
       const target = cachedPostsById[postId];
-      pendingQuotePost = target?.repost_of ? { id: target.repost_of, body: target.orig_body, username: target.orig_username } : target;
+      pendingQuotePost = target?.repost_of
+        ? { id: target.repost_of, body: target.orig_body, username: target.orig_username }
+        : target;
       document.getElementById("quote-body").value = "";
       const prev = document.getElementById("quote-preview");
       if (pendingQuotePost) {
@@ -1127,7 +1080,7 @@ function closePostSheet() {
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data.ok) return setStatus(data.error || "Could not publish quote.");
       closeQuoteModal();
-      setStatus("Quote post published.");
+      setStatus("Quote post published to Neon.");
       loadPosts();
     }
 
@@ -1552,19 +1505,14 @@ function closePostSheet() {
           }
         }
 
-        const displayNameInput = document.getElementById("prof-display-name").value.trim();
-        const countryInput = document.getElementById("prof-country").value;
-        const bioInput = document.getElementById("prof-bio").value.trim();
-        const walletInput = document.getElementById("prof-wallet").value.trim();
-
         const payload = {
           uid: currentUser.uid,
-          displayName: displayNameInput,
-          country: countryInput,
+          displayName: document.getElementById("prof-display-name").value.trim(),
+          country: document.getElementById("prof-country").value,
           avatarId: selectedAvatar || currentUser.avatar_id || "av_initials",
           avatarBg: selectedBg || currentUser.avatar_bg || "bg_purple",
-          bio: bioInput,
-          walletAddress: walletInput
+          bio: document.getElementById("prof-bio").value.trim(),
+          walletAddress: document.getElementById("prof-wallet").value.trim()
         };
 
         const resp = await fetch("/api/profile", {

@@ -368,7 +368,6 @@ app.patch("/api/profile", async (req, res) => {
   }
 });
 
-// Public profile lookup by @username
 app.get("/api/users/:username", async (req, res) => {
   try {
     const clean = String(req.params.username || "").replace(/^@/, "").trim();
@@ -397,9 +396,9 @@ app.get("/api/users/:username", async (req, res) => {
     const pRes = await pool.query(
       `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
               u.plan_tier, u.trust_score, u.is_founder, u.wallet_address,
-              (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = p.id) AS comment_count,
-              (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = p.id) AS repost_count,
-              (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = p.id) AS quote_count
+              (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
+              (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
+              (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = COALESCE(p.repost_of, p.id)) AS quote_count
        FROM posts p
        JOIN users u ON u.uid = p.author_uid
        WHERE p.author_uid = $1 AND p.parent_id IS NULL
@@ -423,7 +422,6 @@ app.get("/api/users/:username", async (req, res) => {
   }
 });
 
-// Delete account permanently (cascades all user data)
 app.delete("/api/users/:uid", async (req, res) => {
   try {
     const targetUid = String(req.params.uid || "");
@@ -477,25 +475,28 @@ app.get("/api/posts", async (req, res) => {
     where += ` AND p.author_uid IN (SELECT following_uid FROM follows WHERE follower_uid = $1)`;
   }
 
-  let extraSelect = `, ARRAY[]::text[] AS my_reactions, FALSE AS my_reposted`;
+  let extraSelect = `, ARRAY[]::text[] AS my_reactions, FALSE AS my_reposted, FALSE AS author_is_following`;
   if (uid) {
     const idx = params.push(uid);
     extraSelect = `,
       COALESCE(
-        (SELECT ARRAY_AGG(pr.kind) FROM post_reactions pr WHERE pr.post_id = p.id AND pr.uid = $${idx}),
+        (SELECT ARRAY_AGG(pr.kind) FROM post_reactions pr WHERE pr.post_id = COALESCE(p.repost_of, p.id) AND pr.uid = $${idx}),
         ARRAY[]::text[]
       ) AS my_reactions,
       EXISTS(
         SELECT 1 FROM posts rp WHERE rp.repost_of = COALESCE(p.repost_of, p.id) AND rp.author_uid = $${idx}
-      ) AS my_reposted`;
+      ) AS my_reposted,
+      EXISTS(
+        SELECT 1 FROM follows f WHERE f.follower_uid = $${idx} AND f.following_uid = p.author_uid
+      ) AS author_is_following`;
   }
 
   const result = await pool.query(
     `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
             u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at,
-            (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = p.id) AS comment_count,
-            (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = p.id) AS repost_count,
-            (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = p.id) AS quote_count,
+            (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
+            (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
+            (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = COALESCE(p.repost_of, p.id)) AS quote_count,
             op.id AS orig_id, op.body AS orig_body, op.link_url AS orig_link_url, op.created_at AS orig_created_at,
             ou.username AS orig_username, ou.display_name AS orig_display_name, ou.country AS orig_country,
             ou.avatar_id AS orig_avatar_id, ou.avatar_bg AS orig_avatar_bg, ou.trust_score AS orig_trust_score,
@@ -558,7 +559,6 @@ app.post("/api/posts", async (req, res) => {
   }
 });
 
-// Edit own post (free anytime in Demo Mode, 1-hour window in production)
 app.patch("/api/posts/:id", async (req, res) => {
   try {
     const postId = req.params.id;
@@ -592,7 +592,6 @@ app.patch("/api/posts/:id", async (req, res) => {
   }
 });
 
-// Delete own post (free anytime in Demo Mode, 1-hour window in production)
 app.delete("/api/posts/:id", async (req, res) => {
   try {
     const postId = req.params.id;
@@ -617,7 +616,6 @@ app.delete("/api/posts/:id", async (req, res) => {
   }
 });
 
-// Toggle simple Repost (retweet without quote)
 app.post("/api/posts/:id/repost", async (req, res) => {
   try {
     const { uid } = req.body || {};
@@ -653,10 +651,13 @@ app.post("/api/posts/:id/repost", async (req, res) => {
 app.post("/api/posts/:id/react", async (req, res) => {
   try {
     const { uid, kind } = req.body || {};
-    const postId = req.params.id;
+    const rawId = req.params.id;
     if (!uid || !["fire", "dislike", "flag"].includes(kind)) {
       return res.status(400).json({ ok: false, error: "Invalid reaction." });
     }
+    const origRes = await pool.query(`SELECT id, repost_of FROM posts WHERE id = $1`, [rawId]);
+    const postId = origRes.rows.length ? (origRes.rows[0].repost_of || origRes.rows[0].id) : rawId;
+
     const existing = await pool.query(
       `SELECT 1 FROM post_reactions WHERE post_id = $1 AND uid = $2 AND kind = $3`,
       [postId, uid, kind]
@@ -703,7 +704,9 @@ app.post("/api/posts/:id/react", async (req, res) => {
 
 app.post("/api/posts/:id/view", async (req, res) => {
   try {
-    await pool.query(`UPDATE posts SET views = views + 1 WHERE id = $1`, [req.params.id]);
+    const origRes = await pool.query(`SELECT id, repost_of FROM posts WHERE id = $1`, [req.params.id]);
+    const targetId = origRes.rows.length ? (origRes.rows[0].repost_of || origRes.rows[0].id) : req.params.id;
+    await pool.query(`UPDATE posts SET views = views + 1 WHERE id = $1`, [targetId]);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
@@ -711,6 +714,8 @@ app.post("/api/posts/:id/view", async (req, res) => {
 });
 
 app.get("/api/posts/:id/comments", async (req, res) => {
+  const origRes = await pool.query(`SELECT id, repost_of FROM posts WHERE id = $1`, [req.params.id]);
+  const targetId = origRes.rows.length ? (origRes.rows[0].repost_of || origRes.rows[0].id) : req.params.id;
   const result = await pool.query(
     `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg, u.trust_score, u.is_founder
      FROM posts p
@@ -718,7 +723,7 @@ app.get("/api/posts/:id/comments", async (req, res) => {
      WHERE p.parent_id = $1
      ORDER BY p.created_at ASC
      LIMIT 100`,
-    [req.params.id]
+    [targetId]
   );
   res.json({ ok: true, comments: result.rows });
 });
