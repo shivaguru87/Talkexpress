@@ -10,7 +10,7 @@ const PUBLIC_DIR = path.join(__dirname, "public");
 const PI_API_KEY = (process.env.PI_API_KEY || process.env.PI_NETWORK_API_KEY || "").trim();
 const DEMO_MODE = String(process.env.DEMO_MODE || "true").toLowerCase() === "true";
 const TALKCHATT_URL = (process.env.TALKCHATT_URL || "https://talkchatt3334.pinet.com").replace(/\/+$/, "");
-const EDIT_DELETE_WINDOW_MS = 60 * 60 * 1000; // 1 hour in production
+const EDIT_DELETE_WINDOW_MS = 60 * 60 * 1000;
 
 function parseSet(envVal, lowercase = true) {
   return new Set(
@@ -114,6 +114,7 @@ async function initDb() {
       avatar_id TEXT NOT NULL DEFAULT 'av_initials',
       avatar_bg TEXT NOT NULL DEFAULT 'bg_purple',
       bio TEXT NOT NULL DEFAULT '',
+      pinned_post_id TEXT,
       wallet_address TEXT,
       wallet_updated_at BIGINT NOT NULL DEFAULT 0,
       plan_tier TEXT NOT NULL DEFAULT 'free',
@@ -129,6 +130,7 @@ async function initDb() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS country TEXT NOT NULL DEFAULT '';
     ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_id TEXT NOT NULL DEFAULT 'av_initials';
     ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_bg TEXT NOT NULL DEFAULT 'bg_purple';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS pinned_post_id TEXT;
 
     CREATE TABLE IF NOT EXISTS follows (
       follower_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
@@ -241,6 +243,18 @@ async function initDb() {
   dbReady = true;
 }
 
+async function getUserCounts(uid) {
+  const res = await pool.query(
+    `SELECT
+       (SELECT COUNT(*)::int FROM follows WHERE following_uid = $1) AS followers_count,
+       (SELECT COUNT(*)::int FROM follows WHERE follower_uid = $1) AS following_count,
+       (SELECT COUNT(*)::int FROM bookmarks WHERE uid = $1) AS bookmarks_count,
+       (SELECT COUNT(*)::int FROM posts WHERE author_uid = $1 AND parent_id IS NULL) AS posts_count`,
+    [uid]
+  );
+  return res.rows[0];
+}
+
 async function verifyPiToken(accessToken) {
   if (DEMO_MODE && String(accessToken || "").startsWith("demo_")) {
     const raw = String(accessToken).replace("demo_", "").trim() || "Pioneer";
@@ -296,17 +310,8 @@ app.post("/api/auth/login", async (req, res) => {
        RETURNING *`,
       [me.uid, me.username, founder, founder ? 100 : 50, now]
     );
-    const counts = await pool.query(
-      `SELECT
-         (SELECT COUNT(*)::int FROM follows WHERE following_uid = $1) AS followers_count,
-         (SELECT COUNT(*)::int FROM follows WHERE follower_uid = $1) AS following_count,
-         (SELECT COUNT(*)::int FROM bookmarks WHERE uid = $1) AS bookmarks_count`,
-      [me.uid]
-    );
-    return res.json({
-      ok: true,
-      user: { ...decorateUser(result.rows[0]), ...counts.rows[0] }
-    });
+    const counts = await getUserCounts(me.uid);
+    return res.json({ ok: true, user: { ...decorateUser(result.rows[0]), ...counts } });
   } catch (err) {
     return res.status(401).json({ ok: false, error: err.message });
   }
@@ -324,14 +329,8 @@ app.post("/api/demo/set-tier", async (req, res) => {
     [tier, expiresAt, uid]
   );
   if (!result.rows.length) return res.status(404).json({ ok: false, error: "User not found" });
-  const counts = await pool.query(
-    `SELECT
-       (SELECT COUNT(*)::int FROM follows WHERE following_uid = $1) AS followers_count,
-       (SELECT COUNT(*)::int FROM follows WHERE follower_uid = $1) AS following_count,
-       (SELECT COUNT(*)::int FROM bookmarks WHERE uid = $1) AS bookmarks_count`,
-    [uid]
-  );
-  return res.json({ ok: true, user: { ...decorateUser(result.rows[0]), ...counts.rows[0] } });
+  const counts = await getUserCounts(uid);
+  return res.json({ ok: true, user: { ...decorateUser(result.rows[0]), ...counts } });
 });
 
 app.patch("/api/profile", async (req, res) => {
@@ -372,14 +371,8 @@ app.patch("/api/profile", async (req, res) => {
        WHERE uid = $9 RETURNING *`,
       [cleanDisplayName, cleanCountry, cleanAvatar, cleanBg, cleanBio, cleanWallet, walletChanged, Date.now(), uid]
     );
-    const counts = await pool.query(
-      `SELECT
-         (SELECT COUNT(*)::int FROM follows WHERE following_uid = $1) AS followers_count,
-         (SELECT COUNT(*)::int FROM follows WHERE follower_uid = $1) AS following_count,
-         (SELECT COUNT(*)::int FROM bookmarks WHERE uid = $1) AS bookmarks_count`,
-      [uid]
-    );
-    return res.json({ ok: true, user: { ...decorateUser(result.rows[0]), ...counts.rows[0] } });
+    const counts = await getUserCounts(uid);
+    return res.json({ ok: true, user: { ...decorateUser(result.rows[0]), ...counts } });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
@@ -392,14 +385,7 @@ app.get("/api/users/:username", async (req, res) => {
     const uRes = await pool.query(`SELECT * FROM users WHERE LOWER(username) = LOWER($1)`, [clean]);
     if (!uRes.rows.length) return res.status(404).json({ ok: false, error: "User not found." });
     const target = uRes.rows[0];
-
-    const counts = await pool.query(
-      `SELECT
-         (SELECT COUNT(*)::int FROM follows WHERE following_uid = $1) AS followers_count,
-         (SELECT COUNT(*)::int FROM follows WHERE follower_uid = $1) AS following_count,
-         (SELECT COUNT(*)::int FROM posts WHERE author_uid = $1 AND parent_id IS NULL) AS posts_count`,
-      [target.uid]
-    );
+    const counts = await getUserCounts(target.uid);
 
     let isFollowing = false;
     if (viewerUid && viewerUid !== target.uid) {
@@ -412,21 +398,22 @@ app.get("/api/users/:username", async (req, res) => {
 
     const pRes = await pool.query(
       `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
-              u.plan_tier, u.trust_score, u.is_founder, u.wallet_address,
+              u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.pinned_post_id,
+              (p.id = u.pinned_post_id) AS is_pinned,
               (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
               (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
               (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = COALESCE(p.repost_of, p.id)) AS quote_count
        FROM posts p
        JOIN users u ON u.uid = p.author_uid
        WHERE p.author_uid = $1 AND p.parent_id IS NULL
-       ORDER BY p.created_at DESC
-       LIMIT 50`,
+       ORDER BY (p.id = u.pinned_post_id) DESC, p.created_at DESC
+       LIMIT 100`,
       [target.uid]
     );
 
     return res.json({
       ok: true,
-      user: { ...decorateUser(target), ...counts.rows[0], is_following: isFollowing },
+      user: { ...decorateUser(target), ...counts, is_following: isFollowing },
       posts: pRes.rows.map((r) => ({
         ...r,
         is_founder: isFounder(r),
@@ -434,6 +421,29 @@ app.get("/api/users/:username", async (req, res) => {
         trust_score: isFounder(r) ? 100 : r.trust_score
       }))
     });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post("/api/posts/:id/pin", async (req, res) => {
+  try {
+    const postId = String(req.params.id || "");
+    const uid = String(req.body?.uid || "");
+    if (!uid) return res.status(401).json({ ok: false, error: "Sign in to pin posts." });
+
+    const pRes = await pool.query(`SELECT id, author_uid FROM posts WHERE id = $1`, [postId]);
+    if (!pRes.rows.length) return res.status(404).json({ ok: false, error: "Post not found." });
+    if (pRes.rows[0].author_uid !== uid) {
+      return res.status(403).json({ ok: false, error: "You can only pin your own posts." });
+    }
+
+    const uRes = await pool.query(`SELECT pinned_post_id FROM users WHERE uid = $1`, [uid]);
+    const currentPin = uRes.rows[0]?.pinned_post_id || null;
+    const nextPin = currentPin === postId ? null : postId;
+
+    await pool.query(`UPDATE users SET pinned_post_id = $1 WHERE uid = $2`, [nextPin, uid]);
+    return res.json({ ok: true, pinnedPostId: nextPin, pinned: Boolean(nextPin) });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
@@ -671,7 +681,7 @@ app.get("/api/posts", async (req, res) => {
 
   const result = await pool.query(
     `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
-            u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at,
+            u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at, u.pinned_post_id,
             (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
             (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
             (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = COALESCE(p.repost_of, p.id)) AS quote_count,
@@ -749,15 +759,9 @@ app.patch("/api/posts/:id", async (req, res) => {
     if (!existingRes.rows.length) return res.status(404).json({ ok: false, error: "Post not found." });
     const existing = existingRes.rows[0];
 
-    if (existing.author_uid !== uid) {
-      return res.status(403).json({ ok: false, error: "You can only edit your own posts." });
-    }
-    if (existing.repost_of) {
-      return res.status(400).json({ ok: false, error: "Simple reposts cannot be edited." });
-    }
-    if (!canModifyPost(existing.created_at)) {
-      return res.status(403).json({ ok: false, error: "Posts can only be edited within 1 hour of posting." });
-    }
+    if (existing.author_uid !== uid) return res.status(403).json({ ok: false, error: "You can only edit your own posts." });
+    if (existing.repost_of) return res.status(400).json({ ok: false, error: "Simple reposts cannot be edited." });
+    if (!canModifyPost(existing.created_at)) return res.status(403).json({ ok: false, error: "Posts can only be edited within 1 hour of posting." });
 
     const safeLink = linkUrl !== undefined ? sanitizeLink(linkUrl) : existing.link_url;
     const updated = await pool.query(
@@ -780,13 +784,10 @@ app.delete("/api/posts/:id", async (req, res) => {
     if (!existingRes.rows.length) return res.status(404).json({ ok: false, error: "Post not found." });
     const existing = existingRes.rows[0];
 
-    if (existing.author_uid !== uid) {
-      return res.status(403).json({ ok: false, error: "You can only delete your own posts." });
-    }
-    if (!canModifyPost(existing.created_at)) {
-      return res.status(403).json({ ok: false, error: "Posts can only be deleted within 1 hour of posting." });
-    }
+    if (existing.author_uid !== uid) return res.status(403).json({ ok: false, error: "You can only delete your own posts." });
+    if (!canModifyPost(existing.created_at)) return res.status(403).json({ ok: false, error: "Posts can only be deleted within 1 hour of posting." });
 
+    await pool.query(`UPDATE users SET pinned_post_id = NULL WHERE pinned_post_id = $1`, [postId]);
     await pool.query(`DELETE FROM posts WHERE parent_id = $1 OR repost_of = $1 OR id = $1`, [postId]);
     return res.json({ ok: true });
   } catch (err) {
@@ -842,10 +843,7 @@ app.post("/api/posts/:id/react", async (req, res) => {
     );
     let active = false;
     if (existing.rows.length) {
-      await pool.query(
-        `DELETE FROM post_reactions WHERE post_id = $1 AND uid = $2 AND kind = $3`,
-        [postId, uid, kind]
-      );
+      await pool.query(`DELETE FROM post_reactions WHERE post_id = $1 AND uid = $2 AND kind = $3`, [postId, uid, kind]);
     } else {
       await pool.query(
         `INSERT INTO post_reactions (post_id, uid, kind, created_at) VALUES ($1, $2, $3, $4)`,
@@ -863,16 +861,11 @@ app.post("/api/posts/:id/react", async (req, res) => {
       [postId]
     );
     const { fires, dislikes, flags } = counts.rows[0];
-    await pool.query(
-      `UPDATE posts SET fires = $1, dislikes = $2, flags = $3 WHERE id = $4`,
-      [fires, dislikes, flags, postId]
-    );
+    await pool.query(`UPDATE posts SET fires = $1, dislikes = $2, flags = $3 WHERE id = $4`, [fires, dislikes, flags, postId]);
 
     if (kind === "flag" && active && flags >= 3) {
       const pRes = await pool.query(`SELECT author_uid FROM posts WHERE id = $1`, [postId]);
-      if (pRes.rows.length) {
-        await adjustTrust(pRes.rows[0].author_uid, -3, "Post flagged by multiple users");
-      }
+      if (pRes.rows.length) await adjustTrust(pRes.rows[0].author_uid, -3, "Post flagged by multiple users");
     }
     return res.json({ ok: true, active, fires, dislikes, flags });
   } catch (err) {
@@ -896,11 +889,8 @@ app.get("/api/posts/:id/comments", async (req, res) => {
   const targetId = origRes.rows.length ? (origRes.rows[0].repost_of || origRes.rows[0].id) : req.params.id;
   const result = await pool.query(
     `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg, u.trust_score, u.is_founder
-     FROM posts p
-     JOIN users u ON u.uid = p.author_uid
-     WHERE p.parent_id = $1
-     ORDER BY p.created_at ASC
-     LIMIT 100`,
+     FROM posts p JOIN users u ON u.uid = p.author_uid
+     WHERE p.parent_id = $1 ORDER BY p.created_at ASC LIMIT 100`,
     [targetId]
   );
   res.json({ ok: true, comments: result.rows });
@@ -910,22 +900,16 @@ app.get("/api/predictions", async (req, res) => {
   const uid = String(req.query.uid || "");
   const preds = await pool.query(
     `SELECT pr.*, u.username, u.trust_score, u.is_founder
-     FROM predictions pr
-     JOIN users u ON u.uid = pr.author_uid
-     ORDER BY pr.created_at DESC
-     LIMIT 50`
+     FROM predictions pr JOIN users u ON u.uid = pr.author_uid
+     ORDER BY pr.created_at DESC LIMIT 50`
   );
   const votes = await pool.query(
     `SELECT prediction_id, option_index, COUNT(*)::int AS cnt
-     FROM prediction_votes
-     GROUP BY prediction_id, option_index`
+     FROM prediction_votes GROUP BY prediction_id, option_index`
   );
   let myVotes = {};
   if (uid) {
-    const mv = await pool.query(
-      `SELECT prediction_id, option_index FROM prediction_votes WHERE uid = $1`,
-      [uid]
-    );
+    const mv = await pool.query(`SELECT prediction_id, option_index FROM prediction_votes WHERE uid = $1`, [uid]);
     for (const row of mv.rows) myVotes[row.prediction_id] = row.option_index;
   }
   res.json({ ok: true, predictions: preds.rows, votes: votes.rows, myVotes });
@@ -939,22 +923,16 @@ app.post("/api/predictions", async (req, res) => {
       .map((o) => String(o || "").trim().slice(0, 25))
       .filter(Boolean)
       .slice(0, 4);
-
     if (!cleanQ || cleanOpts.length < 2) {
       return res.status(400).json({ ok: false, error: "Provide a question and at least 2 options (max 25 chars each)." });
     }
-
     const days = daysOpen != null ? Math.max(1, Math.min(7, Number(daysOpen))) : null;
-    const msOpen = days != null
-      ? days * 86400 * 1000
-      : Math.max(1, Math.min(168, Number(hoursOpen || 24))) * 3600 * 1000;
-
+    const msOpen = days != null ? days * 86400 * 1000 : Math.max(1, Math.min(168, Number(hoursOpen || 24))) * 3600 * 1000;
     const id = `pred_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const closesAt = Date.now() + msOpen;
     await pool.query(
       `INSERT INTO predictions (id, author_uid, question, options, closes_at, created_at)
        VALUES ($1, $2, $3, $4::jsonb, $5, $6)`,
-      [id, uid, cleanQ, JSON.stringify(cleanOpts), closesAt, Date.now()]
+      [id, uid, cleanQ, JSON.stringify(cleanOpts), Date.now() + msOpen, Date.now()]
     );
     return res.json({ ok: true, id });
   } catch (err) {
@@ -970,17 +948,11 @@ app.post("/api/predictions/:id/vote", async (req, res) => {
     if (!predRes.rows.length) return res.status(404).json({ ok: false, error: "Prediction not found" });
     const pred = predRes.rows[0];
     const opts = Array.isArray(pred.options) ? pred.options : [];
-    if (!Number.isInteger(idx) || idx < 0 || idx >= opts.length) {
-      return res.status(400).json({ ok: false, error: "Invalid option index." });
-    }
-    if (pred.status !== "open" || Date.now() > Number(pred.closes_at)) {
-      return res.status(400).json({ ok: false, error: "Voting is closed for this prediction." });
-    }
-
+    if (!Number.isInteger(idx) || idx < 0 || idx >= opts.length) return res.status(400).json({ ok: false, error: "Invalid option index." });
+    if (pred.status !== "open" || Date.now() > Number(pred.closes_at)) return res.status(400).json({ ok: false, error: "Voting is closed for this prediction." });
     await pool.query(
       `INSERT INTO prediction_votes (prediction_id, uid, option_index, created_at)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (prediction_id, uid) DO NOTHING`,
+       VALUES ($1, $2, $3, $4) ON CONFLICT (prediction_id, uid) DO NOTHING`,
       [req.params.id, uid, idx, Date.now()]
     );
     return res.json({ ok: true });
@@ -992,12 +964,8 @@ app.post("/api/predictions/:id/vote", async (req, res) => {
 app.get("/api/dms/:uid", async (req, res) => {
   const result = await pool.query(
     `SELECT d.*, s.username AS sender_username, r.username AS recipient_username
-     FROM dms d
-     JOIN users s ON s.uid = d.sender_uid
-     JOIN users r ON r.uid = d.recipient_uid
-     WHERE d.sender_uid = $1 OR d.recipient_uid = $1
-     ORDER BY d.created_at DESC
-     LIMIT 150`,
+     FROM dms d JOIN users s ON s.uid = d.sender_uid JOIN users r ON r.uid = d.recipient_uid
+     WHERE d.sender_uid = $1 OR d.recipient_uid = $1 ORDER BY d.created_at DESC LIMIT 150`,
     [req.params.uid]
   );
   res.json({ ok: true, dms: result.rows });
@@ -1008,46 +976,31 @@ app.post("/api/dms", async (req, res) => {
     const { senderUid, recipientUsername, body } = req.body || {};
     const cleanBody = String(body || "").trim().slice(0, 500);
     if (!cleanBody) return res.status(400).json({ ok: false, error: "Message cannot be empty." });
-
     const senderRes = await pool.query(`SELECT * FROM users WHERE uid = $1`, [senderUid]);
     if (!senderRes.rows.length) return res.status(404).json({ ok: false, error: "Sender not found." });
     const sender = decorateUser(senderRes.rows[0]);
-
     const targetRes = await pool.query(
       `SELECT uid FROM users WHERE LOWER(username) = LOWER($1)`,
       [String(recipientUsername || "").replace(/^@/, "").trim()]
     );
-    if (!targetRes.rows.length) {
-      return res.status(404).json({ ok: false, error: "User not found. You can also try messaging them on Talkchatt." });
-    }
+    if (!targetRes.rows.length) return res.status(404).json({ ok: false, error: "User not found. You can also try messaging them on Talkchatt." });
     const recipientUid = targetRes.rows[0].uid;
     if (recipientUid === senderUid) return res.status(400).json({ ok: false, error: "Cannot DM yourself." });
-
     const accepted = await pool.query(
-      `SELECT 1 FROM dms
-       WHERE ((sender_uid = $1 AND recipient_uid = $2) OR (sender_uid = $2 AND recipient_uid = $1))
-         AND status = 'accepted' LIMIT 1`,
+      `SELECT 1 FROM dms WHERE ((sender_uid = $1 AND recipient_uid = $2) OR (sender_uid = $2 AND recipient_uid = $1)) AND status = 'accepted' LIMIT 1`,
       [senderUid, recipientUid]
     );
     const status = accepted.rows.length || hasUnlimitedAccess(sender) ? "accepted" : "request";
-
     if (status === "request") {
       const pending = await pool.query(
         `SELECT 1 FROM dms WHERE sender_uid = $1 AND recipient_uid = $2 AND status = 'request' LIMIT 1`,
         [senderUid, recipientUid]
       );
-      if (pending.rows.length) {
-        return res.status(429).json({
-          ok: false,
-          error: "Request already sent. Wait for them to accept, or continue longer chat on Talkchatt."
-        });
-      }
+      if (pending.rows.length) return res.status(429).json({ ok: false, error: "Request already sent. Wait for them to accept, or continue longer chat on Talkchatt." });
     }
-
     const id = `dm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     await pool.query(
-      `INSERT INTO dms (id, sender_uid, recipient_uid, body, status, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
+      `INSERT INTO dms (id, sender_uid, recipient_uid, body, status, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
       [id, senderUid, recipientUid, cleanBody, status, Date.now()]
     );
     return res.json({ ok: true, id, status });
@@ -1072,17 +1025,11 @@ app.post("/api/users/:targetUid/block", async (req, res) => {
     const { targetUid } = req.params;
     await pool.query(
       `INSERT INTO user_blocks (blocker_uid, blocked_uid, reason, created_at)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (blocker_uid, blocked_uid) DO NOTHING`,
+       VALUES ($1, $2, $3, $4) ON CONFLICT (blocker_uid, blocked_uid) DO NOTHING`,
       [blockerUid, targetUid, String(reason || "").slice(0, 200), Date.now()]
     );
-    const cntRes = await pool.query(
-      `SELECT COUNT(*)::int AS cnt FROM user_blocks WHERE blocked_uid = $1`,
-      [targetUid]
-    );
-    if (cntRes.rows[0].cnt >= 3) {
-      await adjustTrust(targetUid, -3, "Blocked by multiple unique users");
-    }
+    const cntRes = await pool.query(`SELECT COUNT(*)::int AS cnt FROM user_blocks WHERE blocked_uid = $1`, [targetUid]);
+    if (cntRes.rows[0].cnt >= 3) await adjustTrust(targetUid, -3, "Blocked by multiple unique users");
     res.json({ ok: true, totalBlocks: cntRes.rows[0].cnt });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
@@ -1106,9 +1053,7 @@ app.post("/api/admin/reset-demo", async (req, res) => {
   const { uid } = req.body || {};
   const userRes = await pool.query(`SELECT uid, username FROM users WHERE uid = $1`, [String(uid || "")]);
   const caller = userRes.rows[0] || { uid: String(uid || ""), username: "" };
-  if (!isFounder(caller)) {
-    return res.status(403).json({ ok: false, error: "Founder only." });
-  }
+  if (!isFounder(caller)) return res.status(403).json({ ok: false, error: "Founder only." });
   await pool.query(`TRUNCATE TABLE bookmarks, post_reactions, follows, dms, prediction_votes, predictions, posts, trust_events, user_blocks, users CASCADE`);
   res.json({ ok: true, message: "Demo tables wiped. Feedback preserved." });
 });
