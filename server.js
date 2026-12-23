@@ -402,7 +402,8 @@ app.get("/api/users/:username", async (req, res) => {
               (p.id = u.pinned_post_id) AS is_pinned,
               (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
               (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
-              (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = COALESCE(p.repost_of, p.id)) AS quote_count
+              (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = COALESCE(p.repost_of, p.id)) AS quote_count,
+              (SELECT COUNT(*)::int FROM bookmarks bm WHERE bm.post_id = COALESCE(p.repost_of, p.id)) AS bookmarks_count
        FROM posts p
        JOIN users u ON u.uid = p.author_uid
        WHERE p.author_uid = $1 AND p.parent_id IS NULL
@@ -541,6 +542,7 @@ app.get("/api/search", async (req, res) => {
               (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
               (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
               (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = COALESCE(p.repost_of, p.id)) AS quote_count,
+              (SELECT COUNT(*)::int FROM bookmarks bm WHERE bm.post_id = COALESCE(p.repost_of, p.id)) AS bookmarks_count,
               op.id AS orig_id, op.body AS orig_body, op.link_url AS orig_link_url, op.created_at AS orig_created_at,
               ou.username AS orig_username, ou.display_name AS orig_display_name, ou.country AS orig_country,
               ou.avatar_id AS orig_avatar_id, ou.avatar_bg AS orig_avatar_bg, ou.trust_score AS orig_trust_score,
@@ -589,6 +591,7 @@ app.get("/api/bookmarks/:uid", async (req, res) => {
               (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
               (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
               (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = COALESCE(p.repost_of, p.id)) AS quote_count,
+              (SELECT COUNT(*)::int FROM bookmarks bm WHERE bm.post_id = COALESCE(p.repost_of, p.id)) AS bookmarks_count,
               COALESCE(
                 (SELECT ARRAY_AGG(pr.kind) FROM post_reactions pr WHERE pr.post_id = COALESCE(p.repost_of, p.id) AND pr.uid = $1),
                 ARRAY[]::text[]
@@ -644,7 +647,14 @@ app.post("/api/posts/:id/bookmark", async (req, res) => {
       bookmarked = true;
     }
     const cnt = await pool.query(`SELECT COUNT(*)::int AS cnt FROM bookmarks WHERE uid = $1`, [uid]);
-    return res.json({ ok: true, bookmarked, postId: targetId, bookmarksCount: cnt.rows[0].cnt });
+    const postCnt = await pool.query(`SELECT COUNT(*)::int AS cnt FROM bookmarks WHERE post_id = $1`, [targetId]);
+    return res.json({
+      ok: true,
+      bookmarked,
+      postId: targetId,
+      bookmarksCount: cnt.rows[0].cnt,
+      postBookmarksCount: postCnt.rows[0].cnt
+    });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
@@ -681,6 +691,7 @@ app.get("/api/posts/:id", async (req, res) => {
               (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
               (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
               (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = COALESCE(p.repost_of, p.id)) AS quote_count,
+              (SELECT COUNT(*)::int FROM bookmarks bm WHERE bm.post_id = COALESCE(p.repost_of, p.id)) AS bookmarks_count,
               op.id AS orig_id, op.body AS orig_body, op.link_url AS orig_link_url, op.created_at AS orig_created_at,
               ou.username AS orig_username, ou.display_name AS orig_display_name, ou.country AS orig_country,
               ou.avatar_id AS orig_avatar_id, ou.avatar_bg AS orig_avatar_bg, ou.trust_score AS orig_trust_score,
@@ -744,6 +755,7 @@ app.get("/api/posts", async (req, res) => {
             (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
             (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
             (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = COALESCE(p.repost_of, p.id)) AS quote_count,
+            (SELECT COUNT(*)::int FROM bookmarks bm WHERE bm.post_id = COALESCE(p.repost_of, p.id)) AS bookmarks_count,
             op.id AS orig_id, op.body AS orig_body, op.link_url AS orig_link_url, op.created_at AS orig_created_at,
             ou.username AS orig_username, ou.display_name AS orig_display_name, ou.country AS orig_country,
             ou.avatar_id AS orig_avatar_id, ou.avatar_bg AS orig_avatar_bg, ou.trust_score AS orig_trust_score,

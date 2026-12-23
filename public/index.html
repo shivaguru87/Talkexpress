@@ -395,6 +395,7 @@
       const myReacts = Array.isArray(p.my_reactions) ? p.my_reactions : [];
       const isSaved = Boolean(p.my_bookmarked) || bookmarkedPostIds.has(targetId);
       const isPinned = Boolean(p.is_pinned || (p.pinned_post_id && p.pinned_post_id === p.id));
+      const bookmarksCount = Number(p.bookmarks_count || 0);
       const comments = cData.comments || [];
       const displayName = p.display_name || ("@" + p.username);
 
@@ -417,11 +418,12 @@
           <span><strong>${Number(p.repost_count || 0)}</strong> Reposts</span>
           <span><strong>${Number(p.fires || 0)}</strong> Fires</span>
           <span><strong>${Number(p.views || 0)}</strong> Views</span>
+          <span><strong>${bookmarksCount}</strong> Bookmarks</span>
         </div>
         <div class="actions">
           <button class="btn-secondary ${myReacts.includes("fire") ? "active-react" : ""}" onclick="reactPost('${escapeHtml(targetId)}', 'fire')">🔥 ${Number(p.fires || 0)}</button>
           <button class="btn-secondary ${p.my_reposted ? "active-react" : ""}" onclick="repostPost('${escapeHtml(targetId)}')">🔁 ${Number(p.repost_count || 0)}</button>
-          <button class="btn-secondary ${isSaved ? "active-react" : ""}" onclick="toggleBookmark('${escapeHtml(targetId)}')">📑 ${isSaved ? "Saved" : "Bookmark"}</button>
+          <button class="btn-secondary ${isSaved ? "active-react" : ""}" onclick="toggleBookmark('${escapeHtml(targetId)}')">📑 ${isSaved ? "Saved" : "Bookmark"} ${bookmarksCount}</button>
           <button class="btn-secondary ${myReacts.includes("dislike") ? "active-react" : ""}" onclick="reactPost('${escapeHtml(targetId)}', 'dislike')">👎 ${Number(p.dislikes || 0)}</button>
           <button class="btn-secondary ${myReacts.includes("flag") ? "active-react" : ""}" onclick="reactPost('${escapeHtml(targetId)}', 'flag')">🚩 ${Number(p.flags || 0)}</button>
           <button class="btn-secondary" onclick="openShareModal('${escapeHtml(targetId)}')">↗</button>
@@ -609,6 +611,7 @@
       const isRepost = Boolean(p.repost_of);
       const isPinned = Boolean(p.is_pinned || (p.pinned_post_id && p.pinned_post_id === p.id));
       const isSaved = Boolean(p.my_bookmarked) || bookmarkedPostIds.has(targetId);
+      const bookmarksCount = Number(p.bookmarks_count || 0);
       const walletBtn = p.wallet_address ? `<button class="btn-dollar" onclick="event.stopPropagation(); copyWallet('${escapeHtml(p.wallet_address)}')">$</button>` : "";
       const linkHtml = p.link_url ? `<a class="link-chip" href="${escapeHtml(p.link_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">↗ ${escapeHtml(p.link_url)}</a>` : "";
       const bodyHtml = isRepost ? renderEmbeddedOriginal(p) : `<div class="post-body">${escapeHtml(p.body)}</div>${p.quote_of ? renderEmbeddedOriginal(p) : ""}`;
@@ -630,7 +633,7 @@
             <button class="btn-secondary ${myReacts.includes("fire") ? "active-react" : ""}" onclick="reactPost('${escapeHtml(targetId)}', 'fire')">🔥 ${Number(p.fires || 0)}</button>
             <button class="btn-secondary" onclick="openPostDetail('${escapeHtml(targetId)}')">💬 ${Number(p.comment_count || 0)}</button>
             <button class="btn-secondary ${p.my_reposted ? "active-react" : ""}" onclick="event.stopPropagation(); openRepostSheet('${escapeHtml(p.id)}')">🔁 ${Number(p.repost_count || 0)}</button>
-            <button class="btn-secondary ${isSaved ? "active-react" : ""}" onclick="event.stopPropagation(); toggleBookmark('${escapeHtml(targetId)}')" title="Bookmark">📑</button>
+            <button class="btn-secondary ${isSaved ? "active-react" : ""}" onclick="event.stopPropagation(); toggleBookmark('${escapeHtml(targetId)}')" title="Bookmark">📑 ${bookmarksCount}</button>
             <button class="btn-secondary ${myReacts.includes("dislike") ? "active-react" : ""}" onclick="reactPost('${escapeHtml(targetId)}', 'dislike')">👎 ${Number(p.dislikes || 0)}</button>
             <button class="btn-secondary ${myReacts.includes("flag") ? "active-react" : ""}" onclick="reactPost('${escapeHtml(targetId)}', 'flag')">🚩 ${Number(p.flags || 0)}</button>
             <span class="badge">👁 ${Number(p.views || 0)}</span>
@@ -738,7 +741,7 @@
       box.innerHTML = posts.length ? posts.map((p) => `
         <div class="comment-item" style="cursor:pointer;" onclick="openPostDetail('${escapeHtml(p.id)}')">
           <div class="row">
-            <span class="meta">${p.is_pinned ? '<span class="badge pin-pill">📌 Pinned</span> · ' : ''}${timeAgo(p.created_at)} · 🔥 ${Number(p.fires || 0)} · 💬 ${Number(p.comment_count || 0)} · 🔁 ${Number(p.repost_count || 0)}</span>
+            <span class="meta">${p.is_pinned ? '<span class="badge pin-pill">📌 Pinned</span> · ' : ''}${timeAgo(p.created_at)} · 🔥 ${Number(p.fires || 0)} · 💬 ${Number(p.comment_count || 0)} · 🔁 ${Number(p.repost_count || 0)} · 📑 ${Number(p.bookmarks_count || 0)}</span>
             <button class="btn-secondary" onclick="event.stopPropagation(); togglePinPost('${escapeHtml(p.id)}')">${p.is_pinned ? "Unpin" : "Pin to Top"}</button>
           </div>
           <div style="margin-top:6px;">${escapeHtml(p.body || "[Repost]")}</div>
@@ -760,7 +763,7 @@
       const postsHtml = (data.posts || []).map((p) => `
         <div class="comment-item" style="cursor:pointer;" onclick="closeUserModal(); openPostDetail('${escapeHtml(p.id)}')">
           <div class="row">
-            <span class="meta">${p.is_pinned ? '<span class="badge pin-pill">📌 Pinned</span> · ' : ''}${timeAgo(p.created_at)} · 🔥 ${Number(p.fires || 0)} · 💬 ${Number(p.comment_count || 0)} · 🔁 ${Number(p.repost_count || 0)}</span>
+            <span class="meta">${p.is_pinned ? '<span class="badge pin-pill">📌 Pinned</span> · ' : ''}${timeAgo(p.created_at)} · 🔥 ${Number(p.fires || 0)} · 💬 ${Number(p.comment_count || 0)} · 🔁 ${Number(p.repost_count || 0)} · 📑 ${Number(p.bookmarks_count || 0)}</span>
             ${isMe ? `<button class="btn-secondary" onclick="event.stopPropagation(); togglePinPost('${escapeHtml(p.id)}'); closeUserModal();">${p.is_pinned ? "Unpin" : "Pin"}</button>` : ""}
           </div>
           <div style="margin-top:4px;">${escapeHtml(p.body || "[Repost]")}</div>
@@ -826,7 +829,7 @@
         const opts = Array.isArray(pr.options) ? pr.options : [], pCounts = counts[pr.id] || {};
         const total = opts.reduce((a, _, i) => a + Number(pCounts[i] || 0), 0), myVote = myVotes[pr.id];
         const closed = pr.status !== "open" || Date.now() > Number(pr.closes_at), tLeft = closed ? "Ended" : formatTimeLeft(pr.closes_at);
-        return `<div class="card"><div class="row"><strong>@${escapeHtml(pr.username)}</strong><span class="badge">${escapeHtml(tLeft)}</span></div><div class="post-body"><strong>${escapeHtml(pr.question)}</strong></div>${opts.map((opt, idx) => { const v = Number(pCounts[idx] || 0), pct = total ? Math.round((v / total) * 100) : 0; return `<button class="opt-btn ${myVote === idx ? "voted" : ""}" ${closed || myVote !== undefined ? "disabled" : ""} onclick="votePrediction('${escapeHtml(pr.id)}', ${idx})"><span class="opt-bar" style="width:${pct}%"></span><span class="opt-label">${escapeHtml(opt)} ${myVote === idx ? "✓" : ""}</span><span class="opt-meta meta">${pct}% · ${v} votes</span></button>`; }).join("")}</div>`;
+        return `<div class="card"><div class="row"><strong>@${escapeHtml(pr.username)}</strong><div class="row"><span class="badge count-pill">${total} ${total === 1 ? "vote" : "votes"}</span><span class="badge">${escapeHtml(tLeft)}</span></div></div><div class="post-body"><strong>${escapeHtml(pr.question)}</strong></div>${opts.map((opt, idx) => { const v = Number(pCounts[idx] || 0), pct = total ? Math.round((v / total) * 100) : 0; return `<button class="opt-btn ${myVote === idx ? "voted" : ""}" ${closed || myVote !== undefined ? "disabled" : ""} onclick="votePrediction('${escapeHtml(pr.id)}', ${idx})"><span class="opt-bar" style="width:${pct}%"></span><span class="opt-label">${escapeHtml(opt)} ${myVote === idx ? "✓" : ""}</span><span class="opt-meta meta">${pct}% · ${v} votes</span></button>`; }).join("")}</div>`;
       }).join("") : `<div class="card meta">No predictions yet.</div>`;
     }
     async function createPrediction() {
