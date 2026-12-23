@@ -10,6 +10,7 @@ const PUBLIC_DIR = path.join(__dirname, "public");
 const PI_API_KEY = (process.env.PI_API_KEY || process.env.PI_NETWORK_API_KEY || "").trim();
 const DEMO_MODE = String(process.env.DEMO_MODE || "true").toLowerCase() === "true";
 const TALKCHATT_URL = (process.env.TALKCHATT_URL || "https://talkchatt3334.pinet.com").replace(/\/+$/, "");
+const EDIT_DELETE_WINDOW_MS = 60 * 60 * 1000; // 1 hour in production
 
 function parseSet(envVal, lowercase = true) {
   return new Set(
@@ -96,6 +97,11 @@ function getDailyPostLimit(user) {
   return DEMO_MODE ? 5 : 0;
 }
 
+function canModifyPost(postCreatedAt) {
+  if (DEMO_MODE) return true;
+  return (Date.now() - Number(postCreatedAt || 0)) <= EDIT_DELETE_WINDOW_MS;
+}
+
 let dbReady = false;
 async function initDb() {
   if (!pool || dbReady) return;
@@ -146,7 +152,8 @@ async function initDb() {
       dislikes INT NOT NULL DEFAULT 0,
       flags INT NOT NULL DEFAULT 0,
       views INT NOT NULL DEFAULT 0,
-      created_at BIGINT NOT NULL
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT
     );
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS fires INT NOT NULL DEFAULT 0;
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS dislikes INT NOT NULL DEFAULT 0;
@@ -154,6 +161,7 @@ async function initDb() {
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS views INT NOT NULL DEFAULT 0;
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS repost_of TEXT;
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS quote_of TEXT;
+    ALTER TABLE posts ADD COLUMN IF NOT EXISTS updated_at BIGINT;
     CREATE INDEX IF NOT EXISTS idx_posts_created_at ON posts (created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_posts_parent_id ON posts (parent_id);
     CREATE INDEX IF NOT EXISTS idx_posts_repost_of ON posts (repost_of);
@@ -545,6 +553,65 @@ app.post("/api/posts", async (req, res) => {
       [id, uid, parentId || null, quoteOf || null, cleanBody, safeLink, Date.now()]
     );
     return res.json({ ok: true, id });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// Edit own post (free anytime in Demo Mode, 1-hour window in production)
+app.patch("/api/posts/:id", async (req, res) => {
+  try {
+    const postId = req.params.id;
+    const { uid, body, linkUrl } = req.body || {};
+    const cleanBody = String(body || "").trim().slice(0, 500);
+    if (!uid) return res.status(401).json({ ok: false, error: "Sign in to edit posts." });
+    if (!cleanBody) return res.status(400).json({ ok: false, error: "Post cannot be empty." });
+
+    const existingRes = await pool.query(`SELECT * FROM posts WHERE id = $1`, [postId]);
+    if (!existingRes.rows.length) return res.status(404).json({ ok: false, error: "Post not found." });
+    const existing = existingRes.rows[0];
+
+    if (existing.author_uid !== uid) {
+      return res.status(403).json({ ok: false, error: "You can only edit your own posts." });
+    }
+    if (existing.repost_of) {
+      return res.status(400).json({ ok: false, error: "Simple reposts cannot be edited." });
+    }
+    if (!canModifyPost(existing.created_at)) {
+      return res.status(403).json({ ok: false, error: "Posts can only be edited within 1 hour of posting." });
+    }
+
+    const safeLink = linkUrl !== undefined ? sanitizeLink(linkUrl) : existing.link_url;
+    const updated = await pool.query(
+      `UPDATE posts SET body = $1, link_url = $2, updated_at = $3 WHERE id = $4 RETURNING *`,
+      [cleanBody, safeLink, Date.now(), postId]
+    );
+    return res.json({ ok: true, post: updated.rows[0] });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// Delete own post (free anytime in Demo Mode, 1-hour window in production)
+app.delete("/api/posts/:id", async (req, res) => {
+  try {
+    const postId = req.params.id;
+    const uid = String(req.body?.uid || req.query.uid || "");
+    if (!uid) return res.status(401).json({ ok: false, error: "Sign in to delete posts." });
+
+    const existingRes = await pool.query(`SELECT * FROM posts WHERE id = $1`, [postId]);
+    if (!existingRes.rows.length) return res.status(404).json({ ok: false, error: "Post not found." });
+    const existing = existingRes.rows[0];
+
+    if (existing.author_uid !== uid) {
+      return res.status(403).json({ ok: false, error: "You can only delete your own posts." });
+    }
+    if (!canModifyPost(existing.created_at)) {
+      return res.status(403).json({ ok: false, error: "Posts can only be deleted within 1 hour of posting." });
+    }
+
+    await pool.query(`DELETE FROM posts WHERE parent_id = $1 OR repost_of = $1 OR id = $1`, [postId]);
+    return res.json({ ok: true });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
