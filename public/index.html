@@ -236,14 +236,9 @@
       </div>
     </section>
 
-          <div class="card" id="profile-summary">
+              <section id="tab-profile" class="panel">
+      <div class="card" id="profile-summary">
         <div class="meta">Sign in to view your badges, Trust Score, followers, and donation wallet.</div>
-      </div>
-      <div class="card" id="profile-signout-card" style="display:none;">
-        <div class="row">
-          <span class="meta">Signed out sessions clear local demo/auth state on this device.</span>
-          <button class="btn-secondary" type="button" onclick="signOut()">Sign Out</button>
-        </div>
       </div>
 
 
@@ -680,17 +675,14 @@
     function updateAuthUI() {
       const btn = document.getElementById("auth-btn");
       const myPostsCard = document.getElementById("my-posts-card");
-            const signOutCard = document.getElementById("profile-signout-card");
-      if (currentUser) {
+                  if (currentUser) {
         btn.textContent = currentUser.display_name || ("@" + currentUser.username);
         document.getElementById("demo-login-card").style.display = "none";
         if (myPostsCard) myPostsCard.style.display = "block";
-        if (signOutCard) signOutCard.style.display = "block";
       } else {
         btn.textContent = "Sign In";
         document.getElementById("profile-edit").style.display = "none";
         if (myPostsCard) myPostsCard.style.display = "none";
-        if (signOutCard) signOutCard.style.display = "none";
       }
       updateTierReportUI(); renderProfile();
     }
@@ -722,7 +714,9 @@ function signOut() {
       document.getElementById("bookmarks-list").innerHTML = `<div class="meta">Sign in to view saved bookmarks.</div>`;
       updateAuthUI();
       loadPosts();
+      switchTab("feed", document.querySelectorAll(".tab-btn")[0]);
       setStatus("Signed out.");
+
     }
 
 
@@ -1039,7 +1033,8 @@ function signOut() {
           <div class="row">
             <span class="badge ${trustClass(currentUser.trust_score)}">Trust ${Number(currentUser.trust_score ?? 50)} / 100</span>
             <button class="btn-secondary" onclick="switchTab('dms', document.querySelectorAll('.tab-btn')[2])">✉️ DMs <span id="profile-dm-req-badge" class="badge count-pill" style="display:${reqCount > 0 ? "inline-flex" : "none"};">${reqCount}</span></button>
-            <button class="btn-secondary" onclick="toggleProfileEdit(document.getElementById('profile-edit').style.display === 'none')">Edit Profile</button>
+                        <button class="btn-secondary" onclick="toggleProfileEdit(document.getElementById('profile-edit').style.display === 'none')">Edit Profile</button>
+            <button class="btn-secondary" type="button" onclick="signOut()">Sign Out</button>
           </div>
         </div>
         <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:10px; align-items:center;">${getUserBadges(currentUser).map(renderBadgeChip).join(" ")} <button type="button" class="badge wallet-pill" onclick="${walletAddr ? `copyWallet('${escapeHtml(walletAddr)}')` : "toggleProfileEdit(true)"}">📋 ${escapeHtml(walletShort)}</button></div>
