@@ -236,10 +236,16 @@
       </div>
     </section>
 
-    <section id="tab-profile" class="panel">
-      <div class="card" id="profile-summary">
+          <div class="card" id="profile-summary">
         <div class="meta">Sign in to view your badges, Trust Score, followers, and donation wallet.</div>
       </div>
+      <div class="card" id="profile-signout-card" style="display:none;">
+        <div class="row">
+          <span class="meta">Signed out sessions clear local demo/auth state on this device.</span>
+          <button class="btn-secondary" type="button" onclick="signOut()">Sign Out</button>
+        </div>
+      </div>
+
 
       <div class="card" id="profile-edit" style="display:none;">
         <div class="row" style="margin-bottom:8px;"><strong>Edit Profile</strong><button class="btn-secondary" onclick="toggleProfileEdit(false)">Cancel</button></div>
@@ -674,14 +680,17 @@
     function updateAuthUI() {
       const btn = document.getElementById("auth-btn");
       const myPostsCard = document.getElementById("my-posts-card");
+            const signOutCard = document.getElementById("profile-signout-card");
       if (currentUser) {
         btn.textContent = currentUser.display_name || ("@" + currentUser.username);
         document.getElementById("demo-login-card").style.display = "none";
         if (myPostsCard) myPostsCard.style.display = "block";
+        if (signOutCard) signOutCard.style.display = "block";
       } else {
         btn.textContent = "Sign In";
         document.getElementById("profile-edit").style.display = "none";
         if (myPostsCard) myPostsCard.style.display = "none";
+        if (signOutCard) signOutCard.style.display = "none";
       }
       updateTierReportUI(); renderProfile();
     }
@@ -701,6 +710,21 @@
       } catch (err) { setStatus(err?.message || "Sign-in cancelled."); }
     }
     async function demoSignIn() { const name = document.getElementById("demo-username").value.trim() || "DemoPioneer"; try { await loginWithToken("demo_" + name); } catch (err) { setStatus(err?.message || "Demo login failed"); } }
+    
+function signOut() {
+      currentUser = null;
+      cachedDms = [];
+      followedUids.clear();
+      bookmarkedPostIds.clear();
+      localStorage.removeItem("talkexpress_user");
+      updateDmBadges();
+      renderDmsList();
+      document.getElementById("bookmarks-list").innerHTML = `<div class="meta">Sign in to view saved bookmarks.</div>`;
+      updateAuthUI();
+      loadPosts();
+      setStatus("Signed out.");
+    }
+
 
     function renderEmbeddedOriginal(p) {
       if (!p.orig_id) return "";
