@@ -76,14 +76,35 @@ function hasUnlimitedAccess(user) {
   return isFounder(user) || isUnlimitedUser(user);
 }
 
+function getEffectiveTier(row) {
+  if (!row) return "free";
+  const expiresAt = Number(row.plan_expires_at || 0);
+  if (row.plan_tier && row.plan_tier !== "free" && expiresAt > Date.now()) {
+    return row.plan_tier;
+  }
+  return "free";
+}
+
+function getDailyPostLimit(user) {
+  if (hasUnlimitedAccess(user)) return 999999;
+  if (Number(user.trust_score) < 40) return 0;
+  const tier = getEffectiveTier(user);
+  if (tier === "creator") return SUBSCRIPTION_PLANS.creator.dailyPostLimit;
+  if (tier === "standard") return SUBSCRIPTION_PLANS.standard.dailyPostLimit;
+  return DEMO_MODE ? 5 : 0;
+}
+
 function decorateUser(row) {
   if (!row) return row;
   const founder = isFounder(row);
   const unlimited = isUnlimitedUser(row);
+  const effectiveTier = getEffectiveTier(row);
   return {
     ...row,
+    plan_tier: effectiveTier,
     is_founder: founder,
     is_unlimited: unlimited,
+    daily_post_limit: getDailyPostLimit({ ...row, plan_tier: effectiveTier }),
     trust_score: founder ? 100 : row.trust_score
   };
 }
@@ -111,16 +132,6 @@ function sanitizeLink(raw) {
 
 function isValidPiWallet(addr) {
   return /^G[A-Z2-7]{55}$/.test(String(addr || "").trim());
-}
-
-function getDailyPostLimit(user) {
-  if (hasUnlimitedAccess(user)) return 999999;
-  if (Number(user.trust_score) < 40) return 0;
-  const activePass = Number(user.plan_expires_at || 0) > Date.now();
-  if (!activePass && !DEMO_MODE) return 0;
-  if (user.plan_tier === "creator") return SUBSCRIPTION_PLANS.creator.dailyPostLimit;
-  if (user.plan_tier === "standard") return SUBSCRIPTION_PLANS.standard.dailyPostLimit;
-  return DEMO_MODE ? 5 : 0;
 }
 
 function canModifyPost(postCreatedAt) {
@@ -287,6 +298,27 @@ async function verifyPiToken(accessToken) {
   return resp.json();
 }
 
+async function callPiServerApi(endpoint, method = "POST", body = null) {
+  if (!PI_API_KEY) {
+    const err = new Error("Pi payment API key is not configured yet.");
+    err.code = "PI_API_KEY_MISSING";
+    throw err;
+  }
+  const resp = await fetch(`https://api.minepi.com/v2${endpoint}`, {
+    method,
+    headers: {
+      Authorization: `Key ${PI_API_KEY}`,
+      "Content-Type": "application/json"
+    },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => "");
+    throw new Error(`Pi API error (${resp.status}): ${text || "request failed"}`);
+  }
+  return resp.json();
+}
+
 async function adjustTrust(uid, delta, reason) {
   const userRes = await pool.query(`SELECT uid, username FROM users WHERE uid = $1`, [uid]);
   if (userRes.rows.length && isFounder(userRes.rows[0])) return;
@@ -299,6 +331,32 @@ async function adjustTrust(uid, delta, reason) {
     `INSERT INTO trust_events (id, uid, delta, reason, created_at) VALUES ($1, $2, $3, $4, $5)`,
     [id, uid, delta, reason, Date.now()]
   );
+}
+
+async function activateMonthlySubscription(uid, plan, paymentId, txid, status = "active") {
+  const now = Date.now();
+  const durationMs = plan.days * 86400 * 1000;
+  const id = `sub_${now}_${Math.random().toString(36).slice(2, 7)}`;
+
+  await pool.query(
+    `INSERT INTO subscriptions (id, uid, plan_tier, amount_pi, payment_id, txid, status, created_at, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     ON CONFLICT (payment_id) DO UPDATE
+       SET txid = COALESCE(EXCLUDED.txid, subscriptions.txid),
+           status = EXCLUDED.status,
+           expires_at = EXCLUDED.expires_at`,
+    [id, uid, plan.id, plan.amountPi, String(paymentId), txid ? String(txid) : null, status, now, now + durationMs]
+  );
+
+  const upd = await pool.query(
+    `UPDATE users
+     SET plan_tier = $2,
+         plan_expires_at = GREATEST(plan_expires_at, $3) + $4
+     WHERE uid = $1
+     RETURNING *`,
+    [uid, plan.id, now, durationMs]
+  );
+  return upd.rows[0] || null;
 }
 
 app.use(express.json({ limit: "256kb" }));
@@ -406,46 +464,96 @@ app.post("/api/auth/logout", (req, res) => {
   res.json({ ok: true });
 });
 
-// Subscription verification (requires PI_API_KEY at launch)
-app.post("/api/subscriptions/verify", async (req, res) => {
+// DEMO ONLY: bypass Pi wallet payment so algorithms can be tested freely
+app.post("/api/subscriptions/demo-activate", async (req, res) => {
+  try {
+    if (!DEMO_MODE) {
+      return res.status(403).json({
+        ok: false,
+        error: "Demo bypass is disabled in production. Complete Pi payment to subscribe."
+      });
+    }
+    const { uid, planTier } = req.body || {};
+    const plan = SUBSCRIPTION_PLANS[planTier];
+    if (!uid || !plan) {
+      return res.status(400).json({ ok: false, error: "Invalid user or plan." });
+    }
+    const check = await pool.query(`SELECT uid FROM users WHERE uid = $1`, [uid]);
+    if (!check.rows.length) {
+      return res.status(401).json({ ok: false, code: "USER_NOT_FOUND", error: "Session expired. Please sign in again." });
+    }
+
+    const paymentId = `demo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const updatedUser = await activateMonthlySubscription(uid, plan, paymentId, "DEMO_BYPASS", "demo_active");
+    const counts = await getUserCounts(uid);
+    return res.json({ ok: true, demo: true, user: { ...decorateUser(updatedUser), ...counts } });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// LAUNCH: Step 1 — Approve Pi Payment on server (records pending row, does NOT grant benefits yet)
+app.post("/api/subscriptions/approve", async (req, res) => {
+  try {
+    const { uid, planTier, paymentId } = req.body || {};
+    const plan = SUBSCRIPTION_PLANS[planTier];
+    if (!uid || !plan || !paymentId) {
+      return res.status(400).json({ ok: false, error: "Missing payment approval fields." });
+    }
+
+    await callPiServerApi(`/payments/${encodeURIComponent(paymentId)}/approve`, "POST");
+
+    const now = Date.now();
+    const id = `sub_${now}_${Math.random().toString(36).slice(2, 7)}`;
+    await pool.query(
+      `INSERT INTO subscriptions (id, uid, plan_tier, amount_pi, payment_id, status, created_at, expires_at)
+       VALUES ($1, $2, $3, $4, $5, 'approved', $6, $7)
+       ON CONFLICT (payment_id) DO NOTHING`,
+      [id, uid, plan.id, plan.amountPi, String(paymentId), now, now]
+    );
+
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(err.code === "PI_API_KEY_MISSING" ? 503 : 500).json({
+      ok: false,
+      code: err.code || "APPROVE_FAILED",
+      error: err.message
+    });
+  }
+});
+
+// LAUNCH: Step 2 — Complete Pi Payment on server & ONLY NOW activate monthly subscription
+app.post("/api/subscriptions/complete", async (req, res) => {
   try {
     const { uid, planTier, paymentId, txid } = req.body || {};
     const plan = SUBSCRIPTION_PLANS[planTier];
-    if (!uid || !plan || !paymentId) {
-      return res.status(400).json({ ok: false, error: "Missing subscription fields." });
-    }
-    if (!PI_API_KEY) {
-      return res.status(503).json({
-        ok: false,
-        code: "PI_API_KEY_MISSING",
-        error: "Pi payment API key is not configured yet. Add it at launch."
-      });
+    if (!uid || !plan || !paymentId || !txid) {
+      return res.status(400).json({ ok: false, error: "Missing payment completion fields." });
     }
 
-    const now = Date.now();
-    const durationMs = plan.days * 86400 * 1000;
-    const id = `sub_${now}_${Math.random().toString(36).slice(2, 7)}`;
-
-    await pool.query(
-      `INSERT INTO subscriptions (id, uid, plan_tier, amount_pi, payment_id, txid, status, created_at, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8)
-       ON CONFLICT (payment_id) DO NOTHING`,
-      [id, uid, plan.id, plan.amountPi, String(paymentId), txid ? String(txid) : null, now, now + durationMs]
+    const piResult = await callPiServerApi(
+      `/payments/${encodeURIComponent(paymentId)}/complete`,
+      "POST",
+      { txid: String(txid) }
     );
 
-    const upd = await pool.query(
-      `UPDATE users
-       SET plan_tier = $2,
-           plan_expires_at = GREATEST(plan_expires_at, $3) + $4
-       WHERE uid = $1
-       RETURNING *`,
-      [uid, plan.id, now, durationMs]
-    );
-    if (!upd.rows.length) return res.status(404).json({ ok: false, error: "User not found." });
+    const paidAmount = Number(piResult?.amount || 0);
+    if (paidAmount < plan.amountPi) {
+      return res.status(400).json({ ok: false, error: "Paid amount does not match selected plan." });
+    }
+
+    const updatedUser = await activateMonthlySubscription(uid, plan, paymentId, txid, "active");
+    if (!updatedUser) {
+      return res.status(404).json({ ok: false, error: "User not found." });
+    }
     const counts = await getUserCounts(uid);
-    return res.json({ ok: true, user: { ...decorateUser(upd.rows[0]), ...counts } });
+    return res.json({ ok: true, user: { ...decorateUser(updatedUser), ...counts } });
   } catch (err) {
-    return res.status(500).json({ ok: false, error: err.message });
+    return res.status(err.code === "PI_API_KEY_MISSING" ? 503 : 500).json({
+      ok: false,
+      code: err.code || "COMPLETE_FAILED",
+      error: err.message
+    });
   }
 });
 
@@ -453,7 +561,9 @@ app.patch("/api/profile", async (req, res) => {
   try {
     const { uid, displayName, country, avatarId, avatarBg, bio, walletAddress } = req.body || {};
     const existingRes = await pool.query(`SELECT * FROM users WHERE uid = $1`, [uid]);
-    if (!existingRes.rows.length) return res.status(404).json({ ok: false, error: "User not found" });
+    if (!existingRes.rows.length) {
+      return res.status(401).json({ ok: false, code: "USER_NOT_FOUND", error: "Session expired. Please sign in again." });
+    }
     const existing = existingRes.rows[0];
 
     const cleanDisplayName = String(displayName || "").trim().slice(0, 30);
@@ -506,7 +616,7 @@ app.get("/api/users/:username", async (req, res) => {
     }
     const pRes = await pool.query(
       `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
-              u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.pinned_post_id,
+              u.plan_tier, u.plan_expires_at, u.trust_score, u.is_founder, u.wallet_address, u.pinned_post_id,
               (p.id = u.pinned_post_id) AS is_pinned,
               (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
               (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
@@ -560,7 +670,7 @@ app.get("/api/bootstrap", async (req, res) => {
     const uid = String(req.query.uid || "");
     const postsRes = await pool.query(
       `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
-              u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.pinned_post_id,
+              u.plan_tier, u.plan_expires_at, u.trust_score, u.is_founder, u.wallet_address, u.pinned_post_id,
               (p.id = u.pinned_post_id) AS is_pinned,
               (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
               (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
@@ -582,27 +692,30 @@ app.get("/api/bootstrap", async (req, res) => {
     let followingUids = [];
     let dms = [];
     let userCounts = null;
+    let userMissing = false;
 
     if (uid) {
-      const bmRes = await pool.query(`SELECT post_id FROM bookmarks WHERE uid = $1`, [uid]);
-      bookmarks = bmRes.rows.map((r) => r.post_id);
-      const blRes = await pool.query(`SELECT blocked_uid FROM user_blocks WHERE blocker_uid = $1`, [uid]);
-      blockedUids = blRes.rows.map((r) => r.blocked_uid);
-      const flRes = await pool.query(`SELECT following_uid FROM follows WHERE follower_uid = $1`, [uid]);
-      followingUids = flRes.rows.map((r) => r.following_uid);
-      const dmRes = await pool.query(
-        `SELECT d.*, su.username AS sender_username, ru.username AS recipient_username
-         FROM dms d
-         JOIN users su ON su.uid = d.sender_uid
-         JOIN users ru ON ru.uid = d.recipient_uid
-         WHERE d.sender_uid = $1 OR d.recipient_uid = $1
-         ORDER BY d.created_at DESC LIMIT 200`,
-        [uid]
-      );
-      dms = dmRes.rows;
       const uRes = await pool.query(`SELECT * FROM users WHERE uid = $1`, [uid]);
       if (uRes.rows.length) {
         userCounts = { ...decorateUser(uRes.rows[0]), ...(await getUserCounts(uid)) };
+        const bmRes = await pool.query(`SELECT post_id FROM bookmarks WHERE uid = $1`, [uid]);
+        bookmarks = bmRes.rows.map((r) => r.post_id);
+        const blRes = await pool.query(`SELECT blocked_uid FROM user_blocks WHERE blocker_uid = $1`, [uid]);
+        blockedUids = blRes.rows.map((r) => r.blocked_uid);
+        const flRes = await pool.query(`SELECT following_uid FROM follows WHERE follower_uid = $1`, [uid]);
+        followingUids = flRes.rows.map((r) => r.following_uid);
+        const dmRes = await pool.query(
+          `SELECT d.*, su.username AS sender_username, ru.username AS recipient_username
+           FROM dms d
+           JOIN users su ON su.uid = d.sender_uid
+           JOIN users ru ON ru.uid = d.recipient_uid
+           WHERE d.sender_uid = $1 OR d.recipient_uid = $1
+           ORDER BY d.created_at DESC LIMIT 200`,
+          [uid]
+        );
+        dms = dmRes.rows;
+      } else {
+        userMissing = true;
       }
     }
 
@@ -614,7 +727,8 @@ app.get("/api/bootstrap", async (req, res) => {
       blockedUids,
       followingUids,
       dms,
-      user: userCounts
+      user: userCounts,
+      userMissing
     });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
@@ -625,7 +739,9 @@ app.post("/api/posts", async (req, res) => {
   try {
     const { authorUid, body, linkUrl, parentId, repostOf, quoteOf } = req.body || {};
     const uRes = await pool.query(`SELECT * FROM users WHERE uid = $1`, [authorUid]);
-    if (!uRes.rows.length) return res.status(404).json({ ok: false, error: "Sign in first." });
+    if (!uRes.rows.length) {
+      return res.status(401).json({ ok: false, code: "USER_NOT_FOUND", error: "Session expired. Please sign in again." });
+    }
     const author = uRes.rows[0];
 
     const limit = getDailyPostLimit(author);
@@ -638,7 +754,7 @@ app.post("/api/posts", async (req, res) => {
       return res.status(403).json({
         ok: false,
         error: limit === 0
-          ? "Active monthly Pi subscription (0.5 or 1 Pi/mo) or trust >= 40 is required to post."
+          ? "Active monthly Pi subscription (0.5 or 1 Pi/mo) is required to post."
           : `Daily post limit (${limit}) reached.`
       });
     }
