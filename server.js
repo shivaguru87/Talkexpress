@@ -12,6 +12,11 @@ const DEMO_MODE = String(process.env.DEMO_MODE || "true").toLowerCase() === "tru
 const TALKCHATT_URL = (process.env.TALKCHATT_URL || "https://talkchatt3334.pinet.com").replace(/\/+$/, "");
 const EDIT_DELETE_WINDOW_MS = 60 * 60 * 1000;
 
+const SUBSCRIPTION_PLANS = {
+  standard: { id: "standard", label: "Standard", pricePi: 0.5, durationDays: 30, dailyPosts: 5 },
+  creator: { id: "creator", label: "Creator", pricePi: 1, durationDays: 30, dailyPosts: 25 }
+};
+
 function parseSet(envVal, lowercase = true) {
   return new Set(
     String(envVal || "")
@@ -68,10 +73,12 @@ function decorateUser(row) {
   if (!row) return row;
   const founder = isFounder(row);
   const unlimited = isUnlimitedUser(row);
+  const activePass = Number(row.plan_expires_at || 0) > Date.now();
   return {
     ...row,
     is_founder: founder,
     is_unlimited: unlimited,
+    plan_active: founder || unlimited || activePass,
     trust_score: founder ? 100 : row.trust_score
   };
 }
@@ -160,6 +167,20 @@ async function initDb() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_id TEXT NOT NULL DEFAULT 'av_initials';
     ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_bg TEXT NOT NULL DEFAULT 'bg_purple';
     ALTER TABLE users ADD COLUMN IF NOT EXISTS pinned_post_id TEXT;
+
+    CREATE TABLE IF NOT EXISTS subscriptions (
+      id TEXT PRIMARY KEY,
+      uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+      tier TEXT NOT NULL,
+      amount_pi NUMERIC(10, 4) NOT NULL,
+      payment_id TEXT,
+      txid TEXT,
+      status TEXT NOT NULL DEFAULT 'active',
+      starts_at BIGINT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      created_at BIGINT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_subscriptions_uid ON subscriptions (uid, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS follows (
       follower_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
@@ -310,6 +331,29 @@ async function adjustTrust(uid, delta, reason) {
   );
 }
 
+async function activateSubscription(uid, tier, paymentId = null, txid = null) {
+  const plan = SUBSCRIPTION_PLANS[tier];
+  if (!plan) throw new Error("Invalid subscription tier.");
+  const now = Date.now();
+  const expiresAt = now + plan.durationDays * 86400 * 1000;
+  const id = `sub_${now}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const result = await pool.query(
+    `UPDATE users SET plan_tier = $1, plan_expires_at = $2 WHERE uid = $3 RETURNING *`,
+    [tier, expiresAt, uid]
+  );
+  if (!result.rows.length) throw new Error("User not found.");
+
+  await pool.query(
+    `INSERT INTO subscriptions (id, uid, tier, amount_pi, payment_id, txid, status, starts_at, expires_at, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9)`,
+    [id, uid, tier, plan.pricePi, paymentId, txid, now, expiresAt, now]
+  );
+
+  const counts = await getUserCounts(uid);
+  return { ...decorateUser(result.rows[0]), ...counts };
+}
+
 app.use(express.json({ limit: "256kb" }));
 app.use(express.static(PUBLIC_DIR));
 
@@ -330,7 +374,8 @@ app.get("/api/config", (req, res) => {
     ok: true,
     demoMode: DEMO_MODE,
     talkchattUrl: TALKCHATT_URL,
-    hasPiApiKey: Boolean(PI_API_KEY)
+    hasPiApiKey: Boolean(PI_API_KEY),
+    plans: SUBSCRIPTION_PLANS
   });
 });
 
@@ -356,6 +401,59 @@ app.post("/api/auth/login", async (req, res) => {
   }
 });
 
+app.post("/api/payments/approve", async (req, res) => {
+  try {
+    const { paymentId } = req.body || {};
+    if (!paymentId) return res.status(400).json({ ok: false, error: "Missing paymentId." });
+    if (PI_API_KEY) {
+      const r = await fetch(`https://api.minepi.com/v2/payments/${encodeURIComponent(paymentId)}/approve`, {
+        method: "POST",
+        headers: { Authorization: `Key ${PI_API_KEY}` }
+      });
+      if (!r.ok) return res.status(502).json({ ok: false, error: "Pi payment approval failed." });
+    }
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post("/api/payments/complete", async (req, res) => {
+  try {
+    const { uid, tier, paymentId, txid } = req.body || {};
+    if (!uid || !SUBSCRIPTION_PLANS[tier]) {
+      return res.status(400).json({ ok: false, error: "Invalid uid or subscription tier." });
+    }
+    if (PI_API_KEY && paymentId && txid) {
+      const r = await fetch(`https://api.minepi.com/v2/payments/${encodeURIComponent(paymentId)}/complete`, {
+        method: "POST",
+        headers: { Authorization: `Key ${PI_API_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ txid })
+      });
+      if (!r.ok) return res.status(502).json({ ok: false, error: "Pi payment completion failed." });
+    }
+    const user = await activateSubscription(uid, tier, paymentId || null, txid || null);
+    return res.json({ ok: true, user });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post("/api/subscriptions/activate", async (req, res) => {
+  try {
+    const { uid, tier } = req.body || {};
+    if (!uid) return res.status(401).json({ ok: false, error: "Sign in required." });
+    if (!SUBSCRIPTION_PLANS[tier]) return res.status(400).json({ ok: false, error: "Invalid tier." });
+    if (!DEMO_MODE && !PI_API_KEY) {
+      return res.status(403).json({ ok: false, error: "Pi payment verification is not configured." });
+    }
+    const user = await activateSubscription(uid, tier, DEMO_MODE ? `demo_sub_${Date.now()}` : null, null);
+    return res.json({ ok: true, user });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 app.post("/api/demo/set-tier", async (req, res) => {
   if (!DEMO_MODE) return res.status(403).json({ ok: false, error: "Disabled in production." });
   const { uid, tier } = req.body || {};
@@ -363,14 +461,17 @@ app.post("/api/demo/set-tier", async (req, res) => {
   if (!["free", "standard", "creator"].includes(tier)) {
     return res.status(400).json({ ok: false, error: "Invalid tier" });
   }
-  const expiresAt = tier === "free" ? 0 : Date.now() + 30 * 86400 * 1000;
-  const result = await pool.query(
-    `UPDATE users SET plan_tier = $1, plan_expires_at = $2 WHERE uid = $3 RETURNING *`,
-    [tier, expiresAt, uid]
-  );
-  if (!result.rows.length) return res.status(404).json({ ok: false, error: "User not found" });
-  const counts = await getUserCounts(uid);
-  return res.json({ ok: true, user: { ...decorateUser(result.rows[0]), ...counts } });
+  if (tier === "free") {
+    const result = await pool.query(
+      `UPDATE users SET plan_tier = 'free', plan_expires_at = 0 WHERE uid = $1 RETURNING *`,
+      [uid]
+    );
+    if (!result.rows.length) return res.status(404).json({ ok: false, error: "User not found" });
+    const counts = await getUserCounts(uid);
+    return res.json({ ok: true, user: { ...decorateUser(result.rows[0]), ...counts } });
+  }
+  const user = await activateSubscription(uid, tier, `demo_switch_${Date.now()}`, null);
+  return res.json({ ok: true, user });
 });
 
 app.patch("/api/profile", async (req, res) => {
@@ -439,7 +540,7 @@ app.get("/api/users/:username", async (req, res) => {
 
     const pRes = await pool.query(
       `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
-              u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.pinned_post_id,
+              u.plan_tier, u.plan_expires_at, u.trust_score, u.is_founder, u.wallet_address, u.pinned_post_id,
               (p.id = u.pinned_post_id) AS is_pinned,
               (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
               (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
@@ -543,7 +644,7 @@ app.get("/api/search", async (req, res) => {
     const like = `%${q.toLowerCase()}%`;
 
     const uRes = await pool.query(
-      `SELECT uid, username, display_name, country, avatar_id, avatar_bg, bio, trust_score, is_founder, plan_tier, wallet_address,
+      `SELECT uid, username, display_name, country, avatar_id, avatar_bg, bio, trust_score, is_founder, plan_tier, plan_expires_at, wallet_address,
               (SELECT COUNT(*)::int FROM follows WHERE following_uid = users.uid) AS followers_count
        FROM users
        WHERE LOWER(username) LIKE $1 OR LOWER(display_name) LIKE $1 OR LOWER(bio) LIKE $1
@@ -574,7 +675,7 @@ app.get("/api/search", async (req, res) => {
 
     const pRes = await pool.query(
       `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
-              u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at, u.pinned_post_id,
+              u.plan_tier, u.plan_expires_at, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at, u.pinned_post_id,
               (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
               (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
               (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = COALESCE(p.repost_of, p.id)) AS quote_count,
@@ -616,7 +717,7 @@ app.get("/api/bookmarks/:uid", async (req, res) => {
     const uid = String(req.params.uid || "");
     const result = await pool.query(
       `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
-              u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at, u.pinned_post_id,
+              u.plan_tier, u.plan_expires_at, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at, u.pinned_post_id,
               b.created_at AS bookmarked_at,
               TRUE AS my_bookmarked,
               (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
@@ -709,7 +810,7 @@ app.get("/api/posts/:id", async (req, res) => {
 
     const result = await pool.query(
       `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
-              u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at, u.pinned_post_id,
+              u.plan_tier, u.plan_expires_at, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at, u.pinned_post_id,
               (p.id = u.pinned_post_id) AS is_pinned,
               (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
               (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
@@ -766,7 +867,7 @@ app.get("/api/posts", async (req, res) => {
 
     const result = await pool.query(
       `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
-              u.plan_tier, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at, u.pinned_post_id,
+              u.plan_tier, u.plan_expires_at, u.trust_score, u.is_founder, u.wallet_address, u.wallet_updated_at, u.pinned_post_id,
               (SELECT COUNT(*)::int FROM posts c WHERE c.parent_id = COALESCE(p.repost_of, p.id)) AS comment_count,
               (SELECT COUNT(*)::int FROM posts r WHERE r.repost_of = COALESCE(p.repost_of, p.id)) AS repost_count,
               (SELECT COUNT(*)::int FROM posts q WHERE q.quote_of = COALESCE(p.repost_of, p.id)) AS quote_count,
@@ -804,7 +905,7 @@ app.post("/api/posts", async (req, res) => {
 
     const limit = getDailyPostLimit(user);
     if (limit === 0) {
-      return res.status(403).json({ ok: false, error: "Active pass and Trust Score >= 40 required to post." });
+      return res.status(403).json({ ok: false, error: "Active pass (0.5 or 1 Pi/month) and Trust Score >= 40 required to post." });
     }
 
     if (!hasUnlimitedAccess(user)) {
@@ -983,7 +1084,8 @@ app.get("/api/posts/:id/comments", async (req, res) => {
     const origRes = await pool.query(`SELECT id, repost_of FROM posts WHERE id = $1`, [req.params.id]);
     const targetId = origRes.rows.length ? (origRes.rows[0].repost_of || origRes.rows[0].id) : req.params.id;
     const result = await pool.query(
-      `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg, u.trust_score, u.is_founder
+      `SELECT p.*, u.username, u.display_name, u.country, u.avatar_id, u.avatar_bg,
+              u.plan_tier, u.plan_expires_at, u.trust_score, u.is_founder
        FROM posts p JOIN users u ON u.uid = p.author_uid
        WHERE p.parent_id = $1 ORDER BY p.created_at ASC LIMIT 100`,
       [targetId]
@@ -998,7 +1100,7 @@ app.get("/api/predictions", async (req, res) => {
   try {
     const uid = String(req.query.uid || "");
     const preds = await pool.query(
-      `SELECT pr.*, u.username, u.trust_score, u.is_founder
+      `SELECT pr.*, u.username, u.plan_tier, u.plan_expires_at, u.trust_score, u.is_founder
        FROM predictions pr JOIN users u ON u.uid = pr.author_uid
        ORDER BY pr.created_at DESC LIMIT 50`
     );
@@ -1081,17 +1183,23 @@ app.get("/api/dms/:uid", async (req, res) => {
 
 app.post("/api/dms", async (req, res) => {
   try {
-    const { senderUid, recipientUsername, body } = req.body || {};
+    const { senderUid, recipientUid: rawRecipientUid, recipientUsername, body } = req.body || {};
     if (!senderUid) return res.status(401).json({ ok: false, error: "Sign in to send DMs." });
     const cleanBody = String(body || "").trim().slice(0, 500);
     if (!cleanBody) return res.status(400).json({ ok: false, error: "Message cannot be empty." });
     const senderRes = await pool.query(`SELECT * FROM users WHERE uid = $1`, [senderUid]);
     if (!senderRes.rows.length) return res.status(404).json({ ok: false, error: "Sender not found." });
     const sender = decorateUser(senderRes.rows[0]);
-    const targetRes = await pool.query(
-      `SELECT uid FROM users WHERE LOWER(username) = LOWER($1)`,
-      [String(recipientUsername || "").replace(/^@/, "").trim()]
-    );
+
+    let targetRes;
+    if (rawRecipientUid) {
+      targetRes = await pool.query(`SELECT uid FROM users WHERE uid = $1`, [String(rawRecipientUid).trim()]);
+    } else {
+      targetRes = await pool.query(
+        `SELECT uid FROM users WHERE LOWER(username) = LOWER($1)`,
+        [String(recipientUsername || "").replace(/^@/, "").trim()]
+      );
+    }
     if (!targetRes.rows.length) return res.status(404).json({ ok: false, error: "User not found. You can also try messaging them on Talkchatt." });
     const recipientUid = targetRes.rows[0].uid;
     if (recipientUid === senderUid) return res.status(400).json({ ok: false, error: "Cannot DM yourself." });
@@ -1173,7 +1281,7 @@ app.post("/api/admin/reset-demo", async (req, res) => {
   const userRes = await pool.query(`SELECT uid, username FROM users WHERE uid = $1`, [String(uid || "")]);
   const caller = userRes.rows[0] || { uid: String(uid || ""), username: "" };
   if (!isFounder(caller)) return res.status(403).json({ ok: false, error: "Founder only." });
-  await pool.query(`TRUNCATE TABLE bookmarks, post_reactions, follows, dms, prediction_votes, predictions, posts, trust_events, user_blocks, users CASCADE`);
+  await pool.query(`TRUNCATE TABLE bookmarks, post_reactions, follows, dms, prediction_votes, predictions, posts, trust_events, user_blocks, subscriptions, users CASCADE`);
   res.json({ ok: true, message: "Demo tables wiped. Feedback preserved." });
 });
 

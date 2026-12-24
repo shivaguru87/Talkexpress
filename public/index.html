@@ -57,6 +57,10 @@
     textarea { min-height: 82px; resize: vertical; }
     .opt-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
     @media (max-width: 520px) { .opt-grid { grid-template-columns: 1fr; } }
+    .tier-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 8px; }
+    @media (max-width: 560px) { .tier-grid { grid-template-columns: 1fr; } }
+    .tier-box { background: #12151d; border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+    .tier-box.active-tier { border-color: var(--accent); background: var(--accent-soft); }
     button.btn { background: var(--accent); color: #fff; border: none; border-radius: 10px; padding: 9px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
     button.btn:disabled { opacity: 0.6; cursor: not-allowed; }
     button.btn-secondary, a.btn-secondary { background: #232735; color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 7px 11px; font-size: 12px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
@@ -186,6 +190,26 @@
     </section>
 
     <section id="tab-tier-report" class="panel">
+      <div class="card">
+        <div class="row" style="margin-bottom:6px;">
+          <strong>Monthly Tier Subscriptions (Pi)</strong>
+          <span class="badge">Active: <strong id="sub-status-label" style="margin-left:3px;">free</strong></span>
+        </div>
+        <div class="meta" id="sub-expiry-label">Subscribe for 30 days using Pi Browser payments (or demo activation in Beta).</div>
+        <div class="tier-grid">
+          <div id="tier-card-standard" class="tier-box">
+            <div class="row"><strong>Standard</strong><span class="badge">0.5 Pi / mo</span></div>
+            <div class="meta" style="margin:6px 0 10px;">Up to 5 posts/day · DMs &amp; Predictions</div>
+            <button class="btn" type="button" onclick="subscribeTier('standard')">Subscribe 0.5 Pi / mo</button>
+          </div>
+          <div id="tier-card-creator" class="tier-box">
+            <div class="row"><strong>Creator</strong><span class="badge creator">1 Pi / mo</span></div>
+            <div class="meta" style="margin:6px 0 10px;">Up to 25 posts/day · Creator badge</div>
+            <button class="btn" type="button" onclick="subscribeTier('creator')">Subscribe 1 Pi / mo</button>
+          </div>
+        </div>
+      </div>
+
       <div class="card" id="demo-tier-card" style="display:none;">
         <div class="row" style="margin-bottom:8px;">
           <strong>Demo Tier Switcher</strong>
@@ -194,8 +218,8 @@
         <div class="meta" style="margin-bottom:10px;">Test posting quotas without spending Pi</div>
         <div class="row">
           <button class="btn-secondary" onclick="setDemoTier('free')">Free</button>
-          <button class="btn-secondary" onclick="setDemoTier('standard')">Standard (5/day)</button>
-          <button class="btn-secondary" onclick="setDemoTier('creator')">Creator (25/day)</button>
+          <button class="btn-secondary" onclick="setDemoTier('standard')">Standard (0.5 Pi · 5/day)</button>
+          <button class="btn-secondary" onclick="setDemoTier('creator')">Creator (1 Pi · 25/day)</button>
         </div>
       </div>
 
@@ -268,7 +292,8 @@
   <script>
     const TALKCHATT_URL = "https://talkchatt3334.pinet.com";
     const EDIT_WINDOW_MS = 60 * 60 * 1000;
-    let appConfig = { demoMode: true, talkchattUrl: TALKCHATT_URL };
+    const PLAN_PRICES = { standard: 0.5, creator: 1 };
+    let appConfig = { demoMode: true, talkchattUrl: TALKCHATT_URL, plans: {} };
     let currentUser = null, feedMode = "all", dmFilter = "threads", cachedDms = [];
     let selectedAvatar = "av_initials", selectedBg = "bg_purple";
     let followedUids = new Set(), bookmarkedPostIds = new Set(), mutedUids = new Set(), openCommentPosts = new Set();
@@ -291,7 +316,7 @@
     const COUNTRY_CODES = { India: "in", "United States": "us", "United Kingdom": "gb", Canada: "ca", Australia: "au", Philippines: "ph", Nigeria: "ng", "South Korea": "kr", Vietnam: "vn", Indonesia: "id", Germany: "de", France: "fr", Spain: "es", Italy: "it", Brazil: "br", Mexico: "mx", Japan: "jp", China: "cn", Singapore: "sg", Malaysia: "my", UAE: "ae", "Saudi Arabia": "sa", Pakistan: "pk", Bangladesh: "bd", Nepal: "np", "Sri Lanka": "lk", "South Africa": "za", Kenya: "ke", Ghana: "gh", Egypt: "eg", Turkey: "tr", Russia: "ru", Ukraine: "ua", Poland: "pl", Netherlands: "nl", Sweden: "se", Argentina: "ar", Colombia: "co" };
     const BADGE_INFO = {
       founder: { label: "Founder", cls: "founder", tip: "Founder of Talkexpress" }, unlimited: { label: "Unlimited", cls: "vip", tip: "Unlimited posting & DM access" },
-      expert: { label: "Expert", cls: "expert", tip: "10+ resolved predictions" }, creator: { label: "Creator", cls: "creator", tip: "Active Creator Pass" },
+      expert: { label: "Expert", cls: "expert", tip: "10+ resolved predictions" }, creator: { label: "Creator", cls: "creator", tip: "Active Creator Pass (1 Pi/mo)" },
       trusted: { label: "Trusted", cls: "trust-high", tip: "Trust Score 85+" }, helper: { label: "Helper", cls: "helper", tip: "Helpful community replies" },
       early: { label: "Early Pioneer", cls: "early", tip: "Joined during Beta" }, community: { label: "Community", cls: "", tip: "Verified member" }
     };
@@ -341,6 +366,11 @@
       const b = BADGE_INFO[key] || BADGE_INFO.community;
       return `<span class="badge ${b.cls}" onclick="setStatus('${escapeHtml(b.label + ": " + b.tip)}')">${escapeHtml(b.label)}</span>`;
     }
+    function tierLabel(tier) {
+      if (tier === "standard") return "Standard (0.5 Pi/mo)";
+      if (tier === "creator") return "Creator (1 Pi/mo)";
+      return "free";
+    }
     async function copyWallet(addr) {
       if (!addr) return setStatus("No donation wallet set yet.");
       try { await navigator.clipboard.writeText(addr); setStatus("Copied Pi wallet address."); } catch { setStatus("Wallet: " + addr); }
@@ -356,8 +386,7 @@
       currentUser.pinned_post_id = data.pinnedPostId;
       localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
       setStatus(data.pinned ? "Post pinned to top of profile." : "Unpinned post.");
-      loadMyProfilePosts();
-      loadPosts();
+      loadMyProfilePosts(); loadPosts();
       if (activeDetailPostId) openPostDetail(activeDetailPostId);
     }
 
@@ -388,8 +417,7 @@
 
       const p = pData.post;
       const targetId = p.repost_of || p.id;
-      cachedPostsById[p.id] = p;
-      cachedPostsById[targetId] = p;
+      cachedPostsById[p.id] = p; cachedPostsById[targetId] = p;
       fetch(`/api/posts/${encodeURIComponent(targetId)}/view`, { method: "POST" }).catch(() => {});
 
       const myReacts = Array.isArray(p.my_reactions) ? p.my_reactions : [];
@@ -398,6 +426,7 @@
       const bookmarksCount = Number(p.bookmarks_count || 0);
       const comments = cData.comments || [];
       const displayName = p.display_name || ("@" + p.username);
+      const authorBadges = getUserBadges(p).map(renderBadgeChip).join(" ");
 
       bodyEl.innerHTML = `
         ${isPinned ? `<div class="repost-tag">📌 Pinned post</div>` : ""}
@@ -407,6 +436,7 @@
             <div>
               <strong>${escapeHtml(displayName)}${countryFlag(p.country)}</strong>
               <div class="meta">@${escapeHtml(p.username)} · ${timeAgo(p.created_at)}${p.updated_at ? " · edited" : ""}</div>
+              <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:4px;">${authorBadges}</div>
             </div>
           </div>
           <span class="badge ${trustClass(p.trust_score)}">Trust ${Number(p.trust_score ?? 50)}</span>
@@ -437,7 +467,10 @@
           ${comments.length ? comments.map((c) => `
             <div class="comment-item">
               <div class="row">
-                <strong class="clickable-user" onclick="closePostDetailModal(); openUserProfile('${escapeHtml(c.username)}')">@${escapeHtml(c.username)}</strong>
+                <div class="row" style="gap:6px;">
+                  <strong class="clickable-user" onclick="closePostDetailModal(); openUserProfile('${escapeHtml(c.username)}')">@${escapeHtml(c.username)}</strong>
+                  ${c.is_founder ? renderBadgeChip("founder") : ""}
+                </div>
                 <span class="meta">${timeAgo(c.created_at)}</span>
               </div>
               <div style="margin-top:4px;">${escapeHtml(c.body)}</div>
@@ -459,10 +492,7 @@
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.ok) return setStatus(d.error || "Could not reply.");
       input.value = "";
-      loadPosts();
-      loadBookmarksTab();
-      loadMyProfilePosts();
-      openPostDetail(targetId);
+      loadPosts(); loadBookmarksTab(); loadMyProfilePosts(); openPostDetail(targetId);
     }
 
     function openPostMoreSheet(postId) {
@@ -548,9 +578,72 @@
       const tierCard = document.getElementById("demo-tier-card");
       const delCard = document.getElementById("delete-account-card");
       const lbl = document.getElementById("tier-current-label");
+      const subLbl = document.getElementById("sub-status-label");
+      const expLbl = document.getElementById("sub-expiry-label");
+      const curTier = currentUser?.plan_tier || "free";
       if (tierCard) tierCard.style.display = appConfig.demoMode ? "block" : "none";
-      if (lbl) lbl.textContent = currentUser?.plan_tier || "free";
+      if (lbl) lbl.textContent = curTier;
+      if (subLbl) subLbl.textContent = tierLabel(curTier);
+      if (expLbl) {
+        if (currentUser?.is_founder) expLbl.textContent = "Founder pass active — unlimited posting & DMs.";
+        else if (Number(currentUser?.plan_expires_at || 0) > Date.now()) {
+          expLbl.textContent = `Active until ${new Date(Number(currentUser.plan_expires_at)).toLocaleDateString()}.`;
+        } else {
+          expLbl.textContent = "Subscribe for 30 days using Pi Browser payments (or demo activation in Beta).";
+        }
+      }
+      document.getElementById("tier-card-standard")?.classList.toggle("active-tier", curTier === "standard");
+      document.getElementById("tier-card-creator")?.classList.toggle("active-tier", curTier === "creator");
       if (delCard) delCard.style.display = currentUser ? "block" : "none";
+    }
+
+    async function subscribeTier(tier) {
+      if (!currentUser) return setStatus("Sign in first to subscribe.");
+      const amount = PLAN_PRICES[tier];
+      if (!amount) return;
+
+      if (window.Pi && !appConfig.demoMode) {
+        try {
+          await window.Pi.createPayment({
+            amount,
+            memo: `Talkexpress ${tier} subscription (30 days)`,
+            metadata: { tier, uid: currentUser.uid },
+            callbacks: {
+              onReadyForServerApproval: async (paymentId) => {
+                await fetch("/api/payments/approve", {
+                  method: "POST", headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ paymentId })
+                });
+              },
+              onReadyForServerCompletion: async (paymentId, txid) => {
+                const r = await fetch("/api/payments/complete", {
+                  method: "POST", headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ uid: currentUser.uid, tier, paymentId, txid })
+                });
+                const d = await r.json().catch(() => ({}));
+                if (d.ok && d.user) {
+                  currentUser = d.user; localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
+                  updateAuthUI(); setStatus(`Subscribed to ${tierLabel(tier)}.`);
+                }
+              },
+              onCancel: () => setStatus("Payment cancelled."),
+              onError: (err) => setStatus(err?.message || "Payment failed.")
+            }
+          });
+          return;
+        } catch (err) {
+          return setStatus(err?.message || "Could not start Pi payment.");
+        }
+      }
+
+      const r = await fetch("/api/subscriptions/activate", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uid: currentUser.uid, tier })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) return setStatus(d.error || "Could not activate subscription.");
+      currentUser = d.user; localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
+      updateAuthUI(); setStatus(`Activated ${tierLabel(tier)} (Demo).`);
     }
 
     async function initApp() {
@@ -590,8 +683,7 @@
         document.getElementById("profile-edit").style.display = "none";
         if (myPostsCard) myPostsCard.style.display = "none";
       }
-      updateTierReportUI();
-      renderProfile();
+      updateTierReportUI(); renderProfile();
     }
 
     async function loginWithToken(accessToken) {
@@ -748,8 +840,7 @@
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data.ok) return;
       const u = data.user;
-      currentUser.posts_count = u.posts_count;
-      currentUser.pinned_post_id = u.pinned_post_id;
+      currentUser.posts_count = u.posts_count; currentUser.pinned_post_id = u.pinned_post_id;
       localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
       if (heading) heading.textContent = `Posts (${Number(u.posts_count || 0)})`;
       const posts = data.posts || [];
@@ -871,12 +962,45 @@
       const reqs = cachedDms.filter((m) => m.recipient_uid === currentUser.uid && m.status === "request");
       if (dmFilter === "requests") { list.innerHTML = reqs.length ? reqs.map((m) => `<div class="card"><strong>From @${escapeHtml(m.sender_username)}</strong><div class="post-body">${escapeHtml(m.body)}</div><button class="btn" onclick="acceptDm('${escapeHtml(m.id)}')">Accept Request</button></div>`).join("") : `<div class="card meta">No pending DM requests.</div>`; return; }
       const threads = new Map();
-      for (const m of cachedDms) { const peer = m.recipient_uid === currentUser.uid ? m.sender_username : m.recipient_username; const key = peer.toLowerCase(); if (!threads.has(key)) threads.set(key, { peer, messages: [] }); threads.get(key).messages.push(m); }
-      list.innerHTML = threads.size ? Array.from(threads.values()).map((t) => `<div class="card"><strong>@${escapeHtml(t.peer)}</strong>${t.messages.slice(0, 4).reverse().map((m) => `<div class="comment-item" style="margin-top:6px;"><span class="meta">${m.sender_uid === currentUser.uid ? "You" : "@" + escapeHtml(t.peer)}</span><div>${escapeHtml(m.body)}</div></div>`).join("")}</div>`).join("") : `<div class="card meta">No direct messages yet.</div>`;
+      for (const m of cachedDms) {
+        const isIncoming = m.recipient_uid === currentUser.uid;
+        const peer = isIncoming ? m.sender_username : m.recipient_username;
+        const peerUid = isIncoming ? m.sender_uid : m.recipient_uid;
+        const key = peer.toLowerCase();
+        if (!threads.has(key)) threads.set(key, { peer, peerUid, hasAccepted: false, messages: [] });
+        const t = threads.get(key);
+        if (m.status === "accepted") t.hasAccepted = true;
+        t.messages.push(m);
+      }
+      list.innerHTML = threads.size ? Array.from(threads.values()).map((t, idx) => `
+        <div class="card">
+          <div class="row"><strong>@${escapeHtml(t.peer)}</strong>${t.hasAccepted ? `<span class="badge trust-high">Accepted</span>` : `<span class="badge">Request</span>`}</div>
+          ${t.messages.slice(0, 6).reverse().map((m) => `<div class="comment-item" style="margin-top:6px;"><span class="meta">${m.sender_uid === currentUser.uid ? "You" : "@" + escapeHtml(t.peer)}</span><div>${escapeHtml(m.body)}</div></div>`).join("")}
+          ${t.hasAccepted ? `
+            <div class="row" style="margin-top:8px;">
+              <input id="dm-reply-${idx}" type="text" maxlength="500" placeholder="Reply to @${escapeHtml(t.peer)}..." style="flex:1; margin:0;" />
+              <button class="btn" type="button" onclick="sendThreadReply('${escapeHtml(t.peerUid)}', '${escapeHtml(t.peer)}', 'dm-reply-${idx}')">Reply</button>
+            </div>
+          ` : `<div class="meta" style="margin-top:8px;">Accept their request to unlock replies.</div>`}
+        </div>
+      `).join("") : `<div class="card meta">No direct messages yet.</div>`;
+    }
+    async function sendThreadReply(peerUid, peerUsername, inputId) {
+      if (!currentUser) return setStatus("Sign in to reply.");
+      const input = document.getElementById(inputId);
+      const body = (input?.value || "").trim();
+      if (!body) return;
+      const r = await fetch("/api/dms", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ senderUid: currentUser.uid, recipientUid: peerUid, recipientUsername: peerUsername, body })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) return setStatus(d.error || "Could not send reply.");
+      input.value = ""; setStatus(`Replied to @${peerUsername}.`); loadDms();
     }
     async function loadDms() { if (!currentUser) return renderDmsList(); const r = await fetch(`/api/dms/${encodeURIComponent(currentUser.uid)}`); const d = await r.json(); cachedDms = d.dms || []; updateDmBadges(); renderDmsList(); }
     async function sendDm() { if (!currentUser) return setStatus("Sign in to send DMs."); const r = await fetch("/api/dms", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ senderUid: currentUser.uid, recipientUsername: document.getElementById("dm-to").value.trim(), body: document.getElementById("dm-body").value.trim() }) }); const d = await r.json().catch(() => ({})); if (!r.ok || !d.ok) return setStatus(d.error || "Could not send DM."); document.getElementById("dm-body").value = ""; setStatus(d.status === "request" ? "DM request sent." : "Message sent."); loadDms(); }
-    async function acceptDm(id) { await fetch(`/api/dms/${encodeURIComponent(id)}/accept`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uid: currentUser?.uid || "" }) }); loadDms(); }
+    async function acceptDm(id) { await fetch(`/api/dms/${encodeURIComponent(id)}/accept`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uid: currentUser?.uid || "" }) }); setStatus("DM request accepted — you can now reply."); loadDms(); }
     async function blockUser(targetUid, username) { if (!currentUser) return; const r = await fetch(`/api/users/${encodeURIComponent(targetUid)}/block`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ blockerUid: currentUser.uid, reason: "Blocked" }) }); const d = await r.json().catch(() => ({})); if (d.ok) { setStatus(`Blocked @${username}.`); loadPosts(); } }
 
     function renderProfile() {
@@ -900,7 +1024,7 @@
           <span><strong>${Number(currentUser.followers_count || 0)}</strong> Followers</span>
           <span><strong>${Number(currentUser.following_count || 0)}</strong> Following</span>
           <span><strong>${Number(currentUser.bookmarks_count ?? bookmarkedPostIds.size)}</strong> Saved</span>
-          <span>Tier: <strong>${escapeHtml(currentUser.plan_tier || "free")}</strong></span>
+          <span>Tier: <strong>${escapeHtml(tierLabel(currentUser.plan_tier || "free"))}</strong></span>
         </div>
         <div class="post-body">${escapeHtml(currentUser.bio || "No bio yet.")}</div>
       `;
@@ -924,7 +1048,7 @@
       if (!currentUser) return setStatus("Sign in first to switch demo tier.");
       const r = await fetch("/api/demo/set-tier", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uid: currentUser.uid, tier }) });
       const d = await r.json().catch(() => ({}));
-      if (d.ok) { currentUser = d.user; localStorage.setItem("talkexpress_user", JSON.stringify(currentUser)); updateTierReportUI(); renderProfile(); setStatus(`Tier switched to ${tier}.`); }
+      if (d.ok) { currentUser = d.user; localStorage.setItem("talkexpress_user", JSON.stringify(currentUser)); updateTierReportUI(); renderProfile(); setStatus(`Tier switched to ${tierLabel(tier)}.`); }
     }
     async function sendFeedback() { const msg = document.getElementById("fb-message").value.trim(); if (!msg) return; const r = await fetch("/api/feedback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uid: currentUser?.uid || null, message: msg }) }); const d = await r.json().catch(() => ({})); if (d.ok) { document.getElementById("fb-message").value = ""; setStatus("Feedback saved."); } }
 
