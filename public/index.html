@@ -97,6 +97,7 @@
     <div class="row">
       <a class="btn-secondary" href="https://talkchatt3334.pinet.com" target="_blank" rel="noopener noreferrer">Talkchatt ↗</a>
       <button id="auth-btn" class="btn" onclick="signIn()">Sign In</button>
+      <button id="signout-btn" class="btn-secondary" style="display:none;" onclick="signOut()">Sign Out</button>
     </div>
   </header>
 
@@ -109,6 +110,14 @@
         <input id="demo-username" type="text" placeholder="e.g. DemoPioneer" style="flex:1; margin:0;" />
         <button class="btn" onclick="demoSignIn()">Enter Demo</button>
       </div>
+    </div>
+
+    <div id="founder-login-card" class="card" style="display:none;">
+      <div class="meta"><strong>Founder Cross-Browser Sign In</strong> (uses your existing Neon account)</div>
+      <input id="founder-username" type="text" placeholder="Founder @username" />
+      <input id="founder-uid" type="text" placeholder="Exact UID from Neon users table" />
+      <input id="founder-secret" type="password" placeholder="FOUNDER_LOGIN_KEY (Vercel secret)" />
+      <button class="btn" type="button" onclick="founderSignIn()">Sign In as Founder</button>
     </div>
 
     <div class="tabs">
@@ -268,7 +277,7 @@
   <script>
     const TALKCHATT_URL = "https://talkchatt3334.pinet.com";
     const EDIT_WINDOW_MS = 60 * 60 * 1000;
-    let appConfig = { demoMode: true, talkchattUrl: TALKCHATT_URL };
+    let appConfig = { demoMode: true, talkchattUrl: TALKCHATT_URL, founderLoginEnabled: false };
     let currentUser = null, feedMode = "all", dmFilter = "threads", cachedDms = [];
     let selectedAvatar = "av_initials", selectedBg = "bg_purple";
     let followedUids = new Set(), bookmarkedPostIds = new Set(), mutedUids = new Set(), openCommentPosts = new Set();
@@ -556,7 +565,7 @@
     async function initApp() {
       buildProfileSelectors();
       try { if (window.Pi) window.Pi.init({ version: "2.0", sandbox: false }); const r = await fetch("/api/config"); const d = await r.json().catch(() => ({})); if (d.ok) appConfig = { ...appConfig, ...d }; } catch {}
-      if (appConfig.demoMode) { document.getElementById("demo-banner").style.display = "block"; if (!/PiBrowser/i.test(navigator.userAgent || "")) document.getElementById("demo-login-card").style.display = "block"; }
+      if (appConfig.demoMode) document.getElementById("demo-banner").style.display = "block";
       updateTierReportUI();
       const cached = localStorage.getItem("talkexpress_user");
       if (cached) { try { currentUser = JSON.parse(cached); updateAuthUI(); } catch {} }
@@ -568,18 +577,70 @@
 
     function updateAuthUI() {
       const btn = document.getElementById("auth-btn");
+      const signoutBtn = document.getElementById("signout-btn");
       const myPostsCard = document.getElementById("my-posts-card");
+      const isOutsidePi = !/PiBrowser/i.test(navigator.userAgent || "");
+
       if (currentUser) {
         btn.textContent = currentUser.display_name || ("@" + currentUser.username);
+        if (signoutBtn) signoutBtn.style.display = "inline-flex";
         document.getElementById("demo-login-card").style.display = "none";
+        document.getElementById("founder-login-card").style.display = "none";
         if (myPostsCard) myPostsCard.style.display = "block";
       } else {
         btn.textContent = "Sign In";
+        if (signoutBtn) signoutBtn.style.display = "none";
+        document.getElementById("demo-login-card").style.display = (appConfig.demoMode && isOutsidePi) ? "block" : "none";
+        document.getElementById("founder-login-card").style.display = (isOutsidePi && appConfig.founderLoginEnabled) ? "block" : "none";
         document.getElementById("profile-edit").style.display = "none";
         if (myPostsCard) myPostsCard.style.display = "none";
       }
       updateTierReportUI();
       renderProfile();
+    }
+
+    function signOut() {
+      currentUser = null;
+      cachedDms = [];
+      followedUids = new Set();
+      bookmarkedPostIds = new Set();
+      localStorage.removeItem("talkexpress_user");
+      closePostDetailModal();
+      closePostSheet();
+      closeUserModal();
+      closeQuoteModal();
+      closeEditPostModal();
+      closeShareModal();
+      closeDeleteModal();
+      updateAuthUI();
+      updateDmBadges();
+      renderDmsList();
+      loadPosts();
+      setStatus("Signed out.");
+    }
+
+    async function founderSignIn() {
+      const username = document.getElementById("founder-username").value.trim();
+      const uid = document.getElementById("founder-uid").value.trim();
+      const secretKey = document.getElementById("founder-secret").value.trim();
+      if (!username || !uid || !secretKey) return setStatus("Enter username, Neon UID, and founder login key.");
+
+      const resp = await fetch("/api/auth/founder-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, uid, secretKey })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) return setStatus(data.error || "Founder sign-in failed.");
+
+      currentUser = data.user;
+      localStorage.setItem("talkexpress_user", JSON.stringify(currentUser));
+      document.getElementById("founder-secret").value = "";
+      updateAuthUI();
+      setStatus(`Signed in as founder @${currentUser.username}`);
+      loadDms();
+      loadPosts();
+      loadMyProfilePosts();
     }
 
     async function loginWithToken(accessToken) {
